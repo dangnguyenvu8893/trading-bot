@@ -4430,3 +4430,217 @@ Planning/research tasks:
 ```
 
 Only after these are specified should V1 scanner implementation start.
+
+## 52. Final Strategy Lock And Next Operating Plan
+
+Strategy locked at planning level:
+
+```text
+Stable-first, score-driven, limit-entry-first, TradingAgents-reviewed, journal-learning trader.
+```
+
+Core answer:
+
+```text
+Default behavior: monitor first, place limit entry when the score says the entry is worth taking.
+Do not enter immediately by market order except rare emergency/opportunity cases with explicit rule support.
+```
+
+### 52.1 Why Monitor Then Place Limit
+
+User prefers stable markets and beautiful entries.
+
+Therefore:
+
+```text
+A good trader does not chase.
+A good trader waits for price to come to the planned zone.
+A good trader knows where thesis is invalid before entering.
+```
+
+Limit-entry-first is preferred because:
+
+- Better RR.
+- Lower slippage.
+- Clearer invalidation.
+- Better journal learning.
+- More disciplined execution.
+
+### 52.2 When To Place Limit Entry
+
+Place limit entry only when all are true:
+
+```text
+final_entry_score >= mode threshold
+no hard blockers
+entry zone is valid
+fill probability is acceptable
+SL and multi-TP are already calculated
+risk budget is available
+TradingAgents does not veto
+reconciliation state is clean
+journal write is available
+OpenClaw notification path is healthy
+```
+
+Mode thresholds:
+
+```text
+SAFE_TARGET_MODE: final_entry_score >= 85 preferred, minimum 82
+OPPORTUNITY_EXPANSION_MODE: final_entry_score >= 87 primary, >=92 secondary/high-beta
+PROFIT_PROTECTION_MODE: final_entry_score >= 95
+DCA/add: >=88 first add, >=92 second add, >=95 third add
+```
+
+### 52.3 When To Wait Without Placing Order
+
+Wait if:
+
+```text
+setup direction is good but entry is not beautiful yet
+limit fill probability too low
+price is mid-range
+spread temporarily wide
+ATR/shock candle too high
+TradingAgents says WAIT
+event risk is near
+current daily profit target already protected and setup is not exceptional
+```
+
+Waiting should still journal the candidate.
+
+Reason:
+
+```text
+Missed/waited setups teach whether the system was too conservative or correctly patient.
+```
+
+### 52.4 When To Enter Immediately
+
+Immediate market entry is not default.
+
+Allow only when:
+
+```text
+final_entry_score >= 95
+liquidity and spread are excellent
+breakout/retest already confirmed and waiting for pullback likely misses move
+RR remains >= 1.8 after slippage/fees
+stop can be placed immediately
+position size is reduced or normal, never oversized
+TradingAgents supports urgency
+```
+
+Market order mode should be named:
+
+```text
+URGENT_CONFIRMATION_ENTRY
+```
+
+Hard rule:
+
+```text
+No market entry in SAFE_TARGET_MODE unless final_entry_score >= 95 and all risk checks pass.
+```
+
+### 52.5 Order Type Preference
+
+Default order priority:
+
+```text
+1. LIMIT entry at planned zone
+2. POST_ONLY limit if fill probability and maker conditions are acceptable
+3. LIMIT with TTL and cancel/replace logic
+4. MARKET only under URGENT_CONFIRMATION_ENTRY rules
+```
+
+Limit TTL:
+
+```text
+5m scalp entry: 15-30 minutes
+15m setup: 1-4 hours
+1h setup: 4-12 hours
+```
+
+Cancel if stale or invalidated.
+
+### 52.6 Monitoring Loop
+
+Read-only scanner should run continuously.
+
+Cadence:
+
+```text
+Every 1m:
+- refresh open orders/positions if execution enabled
+- monitor placed limits and active positions
+
+Every 5m:
+- refresh ticker/spread/order book
+- update fill probability for active candidate entries
+
+Every 15m:
+- rescore primary + active secondary symbols
+- update entry zones and candidate limits
+
+Every 1h:
+- full primary + secondary universe scan
+- TradingAgents review top candidates
+
+Every 4h:
+- regime/correlation refresh
+
+Daily:
+- journal review
+- level ladder update
+- strategy/profile recommendations
+```
+
+### 52.7 Next Implementation Plan
+
+Do not jump directly to execution.
+
+Next phase should be V1 read-only scanner.
+
+V1 goals:
+
+```text
+1. Load primary/secondary universe.
+2. Pull BingX contract metadata.
+3. Pull klines/timeframes.
+4. Pull ticker/spread/order book.
+5. Compute volatility baselines.
+6. Generate candidate limit entries.
+7. Compute final_entry_score.
+8. Ask TradingAgents to review top candidates.
+9. Produce ranked table.
+10. Write signal journal.
+11. Notify OpenClaw for high-score candidates.
+```
+
+V1 should not place orders.
+
+Reason:
+
+```text
+Before money/execution, prove the system can identify good entries and explain them.
+```
+
+### 52.8 V1 Output Example
+
+```text
+Rank Symbol Side Mode Score Entry SL TP1 TP2 TP3 Fill% RR TA Action
+1    BTC    LONG SAFE 88.4 80000 79500 80500 81000 81500 72 2.0 APPROVE PLACE_WHEN_ENABLED
+2    XAUT   LONG SAFE 86.1 3280  3264  3296  3312  3328  68 2.0 APPROVE WATCH_LIMIT
+3    ETH    SHORT SAFE 79.5 ...   ...   ...   ...   ...   55 1.7 WAIT   WATCH_ONLY
+```
+
+### 52.9 Final Policy
+
+```text
+The trader watches continuously.
+The trader places limit entries when score, risk, and timing are good.
+The trader does not chase by default.
+The trader can use market entry only for rare very-high-score confirmed moves.
+The trader journals every candidate, including missed and rejected entries.
+```
