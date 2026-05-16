@@ -3564,3 +3564,869 @@ Conclusion:
 The plan is broad enough for a real trader design.
 The next missing layer is data specification and read-only scanner design, not execution code yet.
 ```
+
+## 38. Full Execution Decision Score From Trader-Grade Inputs
+
+User requirement:
+
+```text
+Research and convert these into scores:
+1. Exchange Constraints
+2. Fee, Slippage, Funding
+3. Order Book Depth
+4. Per-Symbol Volatility Baseline
+5. Market Regime / Correlation
+6. Event Calendar
+7. Reconciliation
+8. Strategy Versioning
+9. Backtest / Replay
+
+Use these scores to decide whether to place an order and to calculate Entry, SL, and multi TP.
+```
+
+This section defines the final execution decision formula.
+
+### 38.1 Final Decision Model
+
+Every candidate entry gets:
+
+```text
+market_setup_score      0-100   # trend/structure/momentum/entry quality from previous sections
+execution_readiness     0-100   # exchange constraints, fees, book, reconciliation, versioning
+risk_context_score      0-100   # volatility, funding, regime, event, correlation
+learning_confidence     0-100   # journal/backtest/replay evidence
+tradingagents_score     0-100   # TradingAgents structured review
+```
+
+Final normalized score:
+
+```text
+final_entry_score =
+  0.35 * market_setup_score
++ 0.25 * execution_readiness
++ 0.20 * risk_context_score
++ 0.10 * learning_confidence
++ 0.10 * tradingagents_score
+```
+
+Reasoning:
+
+- Market setup matters most.
+- Execution quality is almost as important because a good idea can fail from bad fills/fees/order constraints.
+- Risk context prevents trading into hostile volatility, funding, events, or correlated exposure.
+- Learning confidence ensures the strategy has evidence per symbol.
+- TradingAgents contributes but does not dominate.
+
+### 38.2 Decision Thresholds
+
+```text
+final_entry_score >= 90: place order if no blockers, full score-based risk
+85-89: place order if SAFE_TARGET_MODE or strong A setup, normal/reduced risk
+80-84: watch or place tiny/learning order only if daily target not reached and risk excellent
+70-79: watchlist only
+<70: reject
+```
+
+DCA/add thresholds:
+
+```text
+first add: final_entry_score >= 88
+second add: final_entry_score >= 92
+third add: final_entry_score >= 95 and position already protected or risk remains excellent
+```
+
+After daily target reached:
+
+```text
+OPPORTUNITY_EXPANSION_MODE requires final_entry_score >= 87 for primary symbols
+OPPORTUNITY_EXPANSION_MODE requires final_entry_score >= 92 for secondary/high-beta symbols
+```
+
+### 38.3 Hard Blockers
+
+Any hard blocker rejects order regardless of score.
+
+```text
+exchange apiStateOpen=false
+symbol not tradable
+quantity below min or price precision invalid
+no valid SL
+RR_TP2 < 1.5
+spread above max threshold
+order book depth insufficient for planned size
+funding extremely hostile and holding likely crosses funding
+high-impact event imminent with unstable spread
+reconciliation state unknown
+open orders/positions cannot be trusted
+live trading not approved
+strategy_version missing
+journal write unavailable
+```
+
+## 39. Score Group 1: Exchange Constraints 0-100
+
+Purpose:
+
+```text
+Ensure the plan is executable on BingX exactly as designed.
+```
+
+Inputs:
+
+```text
+apiStateOpen
+apiStateClose
+pricePrecision
+quantityPrecision
+tradeMinQuantity
+tradeMinUSDT
+max leverage
+fee rates
+trigger support
+min/max order constraints
+```
+
+Score:
+
+```text
+exchange_constraints_score =
+  tradability_score        0-25
++ precision_score          0-20
++ min_size_score           0-20
++ leverage_fit_score       0-20
++ trigger_support_score    0-15
+```
+
+Scoring:
+
+```text
+tradability_score:
+  25 if apiStateOpen=true and apiStateClose=true
+  10 if close only
+  0 if open=false
+
+precision_score:
+  20 if entry/SL/TP can round without material RR damage
+  10 if rounding slightly worsens RR
+  0 if rounding invalidates plan
+
+min_size_score:
+  20 if planned quantity and notional exceed min comfortably
+  10 if barely above min
+  0 if below min
+
+leverage_fit_score:
+  20 if required leverage <= allowed leverage cap
+  0 if required leverage > cap
+
+trigger_support_score:
+  15 if SL/TP trigger orders supported for symbol
+  0 if protective order behavior cannot be confirmed
+```
+
+Hard blockers:
+
+```text
+apiStateOpen=false for new entry
+apiStateClose=false for unmanaged position
+planned quantity below min after rounding
+SL/TP cannot be represented with valid precision
+```
+
+## 40. Score Group 2: Fee, Slippage, Funding 0-100
+
+Purpose:
+
+```text
+Measure whether expected profit survives real trading costs.
+```
+
+Inputs:
+
+```text
+maker fee
+taker fee
+trigger fee
+spread cost
+slippage estimate
+funding rate
+next funding timestamp
+expected holding time
+```
+
+Score:
+
+```text
+cost_score =
+  fee_score          0-25
++ slippage_score     0-25
++ funding_score      0-25
++ net_rr_score       0-25
+```
+
+Cost formulas:
+
+```text
+round_trip_fee_pct = entry_fee_pct + exit_fee_pct
+spread_cost_pct = spread_pct / 2 for limit maker estimate, spread_pct for market/taker estimate
+slippage_cost_pct = estimated_slippage_pct_entry + estimated_slippage_pct_exit
+funding_cost_pct = funding_rate_pct * expected_funding_intervals * direction_sign
+all_in_cost_pct = round_trip_fee_pct + spread_cost_pct + slippage_cost_pct + funding_cost_pct
+```
+
+Net RR:
+
+```text
+gross_reward_pct = abs(TP2 - entry) / entry
+risk_pct = abs(entry - SL) / entry
+net_reward_pct = gross_reward_pct - all_in_cost_pct
+net_RR_TP2 = net_reward_pct / risk_pct
+```
+
+Score guide:
+
+```text
+fee_score: high if fees are small relative to expected move
+slippage_score: high if estimated slippage < 10% of R
+funding_score: high if funding neutral/favorable or trade likely exits before funding
+net_rr_score: high if net_RR_TP2 >= 2.0
+```
+
+Hard blockers:
+
+```text
+net_RR_TP2 < 1.5
+all_in_cost_pct > 30% of expected TP1 reward
+funding extremely hostile and expected holding crosses funding window
+```
+
+## 41. Score Group 3: Order Book Depth 0-100
+
+Purpose:
+
+```text
+Ensure entry can fill cleanly and exits are realistic.
+```
+
+Inputs:
+
+```text
+best bid/ask
+spread_pct
+bid depth within 0.1%, 0.2%, 0.5%
+ask depth within 0.1%, 0.2%, 0.5%
+order book imbalance
+depth at planned entry zone
+depth near stop zone
+depth near TP zones
+```
+
+Score:
+
+```text
+order_book_score =
+  spread_score          0-25
++ entry_depth_score     0-25
++ exit_depth_score      0-20
++ imbalance_score       0-15
++ book_stability_score  0-15
+```
+
+Depth coverage:
+
+```text
+entry_depth_coverage = depth_near_entry / planned_notional
+exit_depth_coverage = min(depth_near_TP1, depth_near_TP2, depth_near_stop) / planned_notional
+```
+
+Score guide:
+
+```text
+coverage >= 5x planned notional: high
+coverage 2-5x: acceptable
+coverage 1-2x: small size only
+coverage <1x: reject or reduce size
+```
+
+Hard blockers:
+
+```text
+spread_pct > symbol max spread
+entry_depth_coverage < 1.0
+exit_depth_coverage < 1.0 for planned size
+book stale or rapidly disappearing
+```
+
+## 42. Score Group 4: Per-Symbol Volatility Baseline 0-100
+
+Purpose:
+
+```text
+Judge if this symbol's current volatility is tradable relative to its own normal behavior.
+```
+
+Inputs:
+
+```text
+ATR_5m_pct
+ATR_15m_pct
+ATR_1h_pct
+ATR_percentile per symbol
+wick_depth_percentile
+shock_candle_rate
+mean_reversion_rate
+trend_continuation_rate
+```
+
+Score:
+
+```text
+volatility_baseline_score =
+  atr_regime_score          0-30
++ wick_quality_score        0-20
++ shock_risk_score          0-20
++ symbol_behavior_fit_score 0-20
++ stop_fit_score            0-10
+```
+
+ATR percentile guide:
+
+```text
+20-70 percentile: ideal normal tradable volatility
+70-85 percentile: opportunity but require wider stop / smaller size
+>85 percentile: high risk, trade only A+ setups
+<20 percentile: too quiet, TP may be slow/unrealistic
+```
+
+Hard blockers:
+
+```text
+shock candle active
+ATR so high that valid SL exceeds risk budget
+ATR so low that net TP after fees is unrealistic
+symbol currently outside allowed volatility band
+```
+
+## 43. Score Group 5: Market Regime / Correlation 0-100
+
+Purpose:
+
+```text
+Avoid taking isolated signals against portfolio/regime reality.
+```
+
+Inputs:
+
+```text
+BTC trend/regime
+ETH/BTC relative strength
+altcoin breadth
+XAUT/SILVER defensive regime
+correlation with open positions
+current long/short exposure
+risk-on/risk-off state
+```
+
+Score:
+
+```text
+regime_correlation_score =
+  market_regime_score      0-30
++ direction_alignment      0-25
++ correlation_penalty_fit  0-20
++ diversification_score    0-15
++ exposure_balance_score   0-10
+```
+
+Correlation adjustment:
+
+```text
+if new trade increases already-heavy correlated exposure:
+    subtract 10-30 points or reduce size
+if new trade diversifies exposure with good score:
+    add up to 10 points
+```
+
+Examples:
+
+```text
+BTC long + ETH long + SOL long = high correlated crypto beta
+BTC long + XAUT long may be more diversified depending regime
+```
+
+Hard blockers:
+
+```text
+portfolio already at max correlated exposure
+market regime strongly against candidate direction
+BTC liquidation cascade while adding alt longs
+```
+
+## 44. Score Group 6: Event Calendar 0-100
+
+Purpose:
+
+```text
+Avoid passive fills during known event risk.
+```
+
+Inputs:
+
+```text
+macro event calendar
+token-specific news/unlocks
+exchange maintenance
+funding windows
+earnings-like crypto events, upgrades, governance votes
+scheduled economic releases
+```
+
+Score:
+
+```text
+event_score =
+  macro_event_score       0-30
++ token_event_score       0-25
++ funding_window_score    0-20
++ maintenance_score       0-15
++ news_stability_score    0-10
+```
+
+Time risk guide:
+
+```text
+high-impact event within 30 minutes: reject new passive entries
+high-impact event within 2 hours: reduce size / require A+ score
+normal calendar: full score
+```
+
+Hard blockers:
+
+```text
+exchange maintenance imminent
+major event within 30m and spread/volatility unstable
+token unlock/news shock active
+```
+
+## 45. Score Group 7: Reconciliation 0-100
+
+Purpose:
+
+```text
+Never place new orders when current account state is uncertain.
+```
+
+Inputs:
+
+```text
+account balance freshness
+positions freshness
+open orders freshness
+trigger orders freshness
+last reconciliation time
+clientOrderId consistency
+orphan order detection
+API latency/error rate
+```
+
+Score:
+
+```text
+reconciliation_score =
+  account_state_score     0-25
++ order_state_score       0-25
++ position_state_score    0-25
++ system_health_score     0-25
+```
+
+Freshness requirements:
+
+```text
+balance/positions <= 10s old for execution
+open orders <= 10s old for execution
+market data <= 5s old for execution
+```
+
+Hard blockers:
+
+```text
+unknown position state
+open order query failing
+orphan orders detected and unresolved
+previous write action not reconciled
+API error rate high
+clock drift/timestamp errors
+```
+
+## 46. Score Group 8: Strategy Versioning 0-100
+
+Purpose:
+
+```text
+Ensure every decision is traceable and learnable.
+```
+
+Inputs:
+
+```text
+strategy_version
+symbol_profile_version
+scoring_model_version
+risk_model_version
+TradingAgents_prompt_version
+executor_version
+journal_schema_version
+```
+
+Score:
+
+```text
+versioning_score =
+  version_completeness_score 0-40
++ journal_compat_score       0-25
++ config_snapshot_score      0-20
++ reproducibility_score      0-15
+```
+
+Hard blockers:
+
+```text
+strategy_version missing
+journal write unavailable
+cannot snapshot config for decision
+```
+
+Reason:
+
+```text
+If a trade wins or loses, we must know exactly which rules produced it.
+```
+
+## 47. Score Group 9: Backtest / Replay Evidence 0-100
+
+Purpose:
+
+```text
+Prefer setups that have worked historically for this symbol/profile.
+```
+
+Inputs:
+
+```text
+symbol profile historical win rate
+setup type expectancy_R
+TP1 hit rate
+SL hit rate
+break-even stop rate
+limit fill rate
+missed-trade rate
+DCA success rate
+sample size
+recency of data
+```
+
+Score:
+
+```text
+replay_evidence_score =
+  expectancy_score       0-30
++ sample_size_score      0-20
++ fill_quality_score     0-15
++ TP_behavior_score      0-15
++ DCA_history_score      0-10
++ recency_score          0-10
+```
+
+Sample size adjustment:
+
+```text
+if sample_size < 20:
+    cap replay_evidence_score at 60
+if sample_size < 50:
+    cap replay_evidence_score at 80
+```
+
+Hard blockers:
+
+```text
+setup type has strongly negative expectancy with enough samples
+DCA style has repeated large losses for this symbol
+```
+
+## 48. Combining The 9 Trader-Grade Scores
+
+These nine groups feed three higher-level scores.
+
+```text
+execution_readiness =
+  0.30 * exchange_constraints_score
++ 0.25 * cost_score
++ 0.25 * order_book_score
++ 0.20 * reconciliation_score
+```
+
+```text
+risk_context_score =
+  0.35 * volatility_baseline_score
++ 0.30 * regime_correlation_score
++ 0.25 * event_score
++ 0.10 * versioning_score
+```
+
+```text
+learning_confidence =
+  0.80 * replay_evidence_score
++ 0.20 * versioning_score
+```
+
+Then final:
+
+```text
+final_entry_score =
+  0.35 * market_setup_score
++ 0.25 * execution_readiness
++ 0.20 * risk_context_score
++ 0.10 * learning_confidence
++ 0.10 * tradingagents_score
+```
+
+## 49. Entry, SL, Multi-TP Formula
+
+### 49.1 Inputs
+
+```text
+current_price
+side
+structure_zones
+ATR_5m, ATR_15m, ATR_1h
+order_book_depth
+symbol_profile
+fee/slippage/funding costs
+risk budget
+```
+
+### 49.2 Entry Formula
+
+Generate candidate limit prices from zones:
+
+```text
+candidate_limits = [
+  EMA/VWAP pullback,
+  support/resistance retest,
+  breakout/breakdown retest,
+  demand/supply zone edge,
+  fib pullback if trend is clean
+]
+```
+
+For each candidate:
+
+```text
+entry = rounded_to_price_precision(candidate_limit)
+```
+
+Select entry with highest:
+
+```text
+entry_objective =
+  0.35 * price_quality
++ 0.30 * fill_probability
++ 0.20 * structure_validity
++ 0.15 * net_RR
+```
+
+Reject if:
+
+```text
+fill requires invalidation
+entry not valid after precision rounding
+entry depth insufficient
+```
+
+### 49.3 SL Formula
+
+Long:
+
+```text
+structure_SL = nearest valid swing low/support below entry
+atr_SL = entry - ATR_15m * symbol_stop_atr_multiplier
+SL = min(structure_SL, atr_SL) if both are valid below entry
+```
+
+Short:
+
+```text
+structure_SL = nearest valid swing high/resistance above entry
+atr_SL = entry + ATR_15m * symbol_stop_atr_multiplier
+SL = max(structure_SL, atr_SL) if both are valid above entry
+```
+
+Then round:
+
+```text
+SL = rounded_to_price_precision(SL)
+```
+
+Validate:
+
+```text
+risk_pct = abs(entry - SL) / entry
+risk_amount = quantity * abs(entry - SL)
+RR_TP2 >= 1.5
+SL outside normal noise band
+SL not beyond risk budget
+```
+
+### 49.4 TP Formula
+
+Define R:
+
+```text
+R = abs(entry - SL)
+```
+
+Base TP ladder:
+
+Long:
+
+```text
+TP1_raw = entry + 1R
+TP2_raw = entry + 2R
+TP3_raw = entry + 3R
+```
+
+Short:
+
+```text
+TP1_raw = entry - 1R
+TP2_raw = entry - 2R
+TP3_raw = entry - 3R
+```
+
+Adjust TP to liquidity/structure:
+
+```text
+TP1 = nearest realistic liquidity/structure target around 1R
+TP2 = nearest realistic liquidity/structure target around 2R
+TP3 = nearest realistic liquidity/structure target around 3R or trailing
+```
+
+Constraints:
+
+```text
+TP1 must be reachable before major opposing level
+TP2 net_RR must remain >= 1.5
+TP targets must account for fees/slippage
+TP prices must be valid after rounding
+```
+
+### 49.5 TP Split Formula
+
+Default:
+
+```text
+if final_entry_score >= 85:
+    TP split = 40/40/20
+else:
+    TP split = 50/30/20
+```
+
+Opportunity expansion mode:
+
+```text
+if final_entry_score >= 92 and trend regime strong:
+    TP split = 30/40/30 to keep larger runner
+```
+
+Safe target mode:
+
+```text
+prefer 50/30/20 for faster target capture if daily target not reached
+```
+
+### 49.6 Break-Even After TP1
+
+After TP1 fills:
+
+```text
+break_even = weighted_average_entry +/- fee_buffer
+```
+
+Long:
+
+```text
+break_even_SL = weighted_average_entry * (1 + fee_buffer_pct)
+```
+
+Short:
+
+```text
+break_even_SL = weighted_average_entry * (1 - fee_buffer_pct)
+```
+
+Initial:
+
+```text
+fee_buffer_pct = max(0.05%, estimated_round_trip_cost_pct_on_remaining_position)
+```
+
+## 50. Final Order Decision Output
+
+Every approved plan must produce:
+
+```json
+{
+  "decision": "PLACE_LIMIT|WAIT|REJECT|ADJUST",
+  "symbol": "BTC-USDT",
+  "side": "LONG",
+  "mode": "SAFE_TARGET_MODE",
+  "entry": 80000,
+  "stop_loss": 79500,
+  "take_profits": [80500, 81000, 81500],
+  "tp_split": [0.4, 0.4, 0.2],
+  "break_even_after_tp1": 80040,
+  "quantity": 0.85,
+  "risk_amount": 429.31,
+  "risk_pct_equity": 0.1875,
+  "final_entry_score": 88.4,
+  "score_groups": {
+    "market_setup": 87,
+    "execution_readiness": 91,
+    "risk_context": 84,
+    "learning_confidence": 72,
+    "tradingagents": 80
+  },
+  "hard_blockers": [],
+  "reason": "Clean 1h uptrend pullback, valid limit near 15m support, acceptable fill probability, net RR > 2.0."
+}
+```
+
+If rejected:
+
+```json
+{
+  "decision": "REJECT",
+  "symbol": "SOL-USDT",
+  "reason": "Spread and volatility too high; entry would fill only after structure invalidation.",
+  "hard_blockers": ["fill_requires_invalidation", "volatility_above_allowed_band"]
+}
+```
+
+## 51. Research Tasks Before Coding Execution
+
+Planning/research tasks:
+
+```text
+1. Pull BingX contract metadata for primary/secondary symbols.
+2. Define per-symbol precision/min-size constraints.
+3. Pull funding endpoints and define funding score.
+4. Pull order book endpoint and define depth score.
+5. Build per-symbol volatility baselines from historical klines.
+6. Define event calendar data sources.
+7. Define reconciliation state machine.
+8. Define strategy version snapshot schema.
+9. Define replay labels and metrics.
+10. Validate formulas on historical sample before VST order execution.
+```
+
+Only after these are specified should V1 scanner implementation start.
