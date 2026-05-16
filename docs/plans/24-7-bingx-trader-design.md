@@ -1890,3 +1890,299 @@ If daily target hit:
 Record what worked and preserve gains.
 Do not overfit from one day.
 ```
+
+## 33. Profit Target Level Ladder
+
+User preference:
+
+```text
+Start with minimum +0.25% equity/day.
+If the system hits the minimum every day for 2 weeks, raise the daily minimum target.
+If it fails, stop increasing, review strategy, adjust, then retry a 2-week validation cycle.
+```
+
+This creates a controlled growth ladder.
+
+### 33.1 Level Definitions
+
+Each level defines the minimum daily profit target.
+
+```text
+Level 1: +0.25% equity/day
+Level 2: +0.50% equity/day
+Level 3: +0.75% equity/day
+Level 4: +1.00% equity/day
+Level 5: +1.25% equity/day
+Level 6: +1.50% equity/day
+```
+
+Levels above this require explicit user approval.
+
+Why levels matter:
+
+- They prevent sudden over-aggression.
+- They allow measured proof of strategy quality.
+- They make target increases conditional on real consistency.
+
+### 33.2 Validation Window
+
+Each level has a validation window:
+
+```text
+validation_window = 14 consecutive calendar days
+```
+
+To pass a level:
+
+```text
+Every day in the 14-day window must end with daily_pnl_pct >= current_level_target.
+```
+
+Example:
+
+```text
+At Level 1, each of 14 days must end >= +0.25% equity.
+If passed, promote to Level 2 at +0.50% equity/day.
+```
+
+Then:
+
+```text
+At Level 2, each of 14 days must end >= +0.50% equity.
+If passed, promote to Level 3 at +0.75% equity/day.
+```
+
+### 33.3 Promotion Rule
+
+Promote only when:
+
+```text
+14/14 days hit target
+max_drawdown during period <= allowed_drawdown
+no critical execution incidents
+journal quality complete
+strategy did not rely on rule-breaking or unmanaged risk
+```
+
+Initial allowed drawdown during validation:
+
+```text
+allowed_drawdown = 3.0% equity peak-to-trough for demo/VST
+```
+
+Promotion action:
+
+```text
+1. Close validation period.
+2. Write level review.
+3. Increase daily_min_profit_target by +0.25%.
+4. Keep same strategy unless review suggests minor parameter tuning.
+5. Notify user via OpenClaw.
+```
+
+### 33.4 Failure Rule
+
+If any day fails to hit the current target:
+
+```text
+Do not promote.
+Do not automatically increase risk.
+Pause level advancement.
+Run strategy review.
+```
+
+Failure categories:
+
+```text
+A. No qualified setups
+B. Good setups missed due to limit too greedy
+C. Entries filled but thesis failed
+D. TP too greedy
+E. SL too tight
+F. DCA harmed result
+G. TradingAgents veto too conservative
+H. Execution/API issue
+I. Market regime unsuitable
+```
+
+After failure:
+
+```text
+1. Mark validation cycle as failed.
+2. Keep current level target unchanged.
+3. Produce root-cause review.
+4. Propose strategy/profile adjustments.
+5. Run another 14-day validation attempt at the same level.
+```
+
+### 33.5 Strategy Correctness Signal
+
+If target increases for multiple 2-week cycles:
+
+```text
+This is evidence the strategy may have edge.
+```
+
+But not proof by itself.
+
+Need also check:
+
+```text
+expectancy_R > 0
+profit_factor > 1.2
+max_drawdown controlled
+no hidden tail risk
+DCA does not dominate losses
+performance not from one lucky symbol only
+execution errors low
+```
+
+If target fails after promotion:
+
+```text
+Do not immediately demote unless losses or drawdown require it.
+First review whether target is too aggressive or market regime changed.
+```
+
+Demotion triggers:
+
+```text
+3 failed validation cycles at same level
+or drawdown > allowed_drawdown
+or daily loss stop hit 3 times in 14 days
+or strategy review finds risk too high for target
+```
+
+### 33.6 Level State Journal
+
+Store level state separately from trade journal.
+
+Fields:
+
+```text
+current_level
+current_daily_target_pct
+validation_start_date
+validation_end_date
+validation_day_count
+successful_days
+failed_days
+starting_equity
+current_equity
+peak_equity
+drawdown_pct
+promotion_eligible
+failure_reason
+strategy_version
+symbol_profile_versions
+```
+
+Daily entry:
+
+```text
+date
+level
+target_pct
+starting_equity
+ending_equity
+daily_pnl_pct
+target_hit
+best_symbol
+worst_symbol
+trade_count
+max_intraday_drawdown
+notes
+```
+
+### 33.7 Level Review Report
+
+Every 14-day cycle produces a report:
+
+```text
+level
+period
+target_pct
+pass/fail
+hit_days / total_days
+starting_equity
+ending_equity
+total_return_pct
+max_drawdown_pct
+profit_factor
+expectancy_R
+best_symbols
+worst_symbols
+best_strategy_profiles
+failed_strategy_profiles
+recommended_action
+```
+
+Recommended action can be:
+
+```text
+PROMOTE_LEVEL
+RETRY_SAME_LEVEL
+ADJUST_STRATEGY_AND_RETRY
+DEMOTE_LEVEL
+PAUSE_TRADING
+```
+
+### 33.8 Risk Adjustment During Level Promotion
+
+When daily target increases, do not instantly double risk blindly.
+
+Promotion should first improve opportunity selection and execution quality:
+
+```text
+better pair selection
+better limit entry placement
+better DCA selectivity
+better TP management
+better symbol-specific profiles
+```
+
+Risk increase, if needed, should be gradual:
+
+```text
+base_risk_per_trade can increase by at most +0.05% equity per promotion
+max_total_open_risk can increase by at most +0.5% equity per promotion
+max_leverage should not increase automatically
+```
+
+Example:
+
+```text
+Level 1: base_risk_per_trade = 0.25%
+Level 2: base_risk_per_trade <= 0.30%
+Level 3: base_risk_per_trade <= 0.35%
+```
+
+Hard cap until user approves otherwise:
+
+```text
+base_risk_per_trade <= 0.50%
+max_total_open_risk <= 5.00%
+max_leverage <= 3x
+```
+
+### 33.9 Level Ladder Philosophy
+
+The ladder measures whether the system is becoming genuinely better.
+
+Good promotion:
+
+```text
+Target increased because score quality, symbol profiles, and execution improved.
+```
+
+Bad promotion:
+
+```text
+Target increased because risk doubled and lucky trades happened.
+```
+
+Therefore:
+
+```text
+Promotion requires consistency + controlled drawdown + clean journal evidence.
+```
