@@ -3235,3 +3235,332 @@ Hard risk engine always has final authority.
 ```
 
 This gives TradingAgents meaningful power without letting it hallucinate trades.
+
+## 37. Additional Information A Real Trader Still Needs
+
+Current plan covers:
+
+- daily profit ladder
+- stable-first universe
+- per-symbol profiles
+- entry discovery
+- scoring
+- TradingAgents review
+- capital management
+- SL/TP/break-even
+- DCA/add rules
+- journal learning
+- OpenClaw notifications
+
+A real trader still needs the following information before execution is trustworthy.
+
+### 37.1 Exchange Constraints
+
+Need per-symbol exchange rules from BingX:
+
+```text
+min quantity
+quantity precision
+price precision
+min notional
+max leverage
+maker/taker fee
+apiStateOpen/apiStateClose
+trigger order support
+max open orders
+rate limits
+```
+
+Why:
+
+```text
+A beautiful plan is useless if order size, price precision, or trigger rules are invalid.
+```
+
+### 37.2 Fee And Slippage Model
+
+Need exact cost model:
+
+```text
+maker fee
+taker fee
+trigger fee
+expected slippage
+spread cost
+funding cost
+```
+
+Use it to calculate:
+
+```text
+net break-even
+net RR
+real TP after fees
+minimum profitable move
+```
+
+Important:
+
+```text
+Break-even SL after TP1 should include fee buffer, not raw entry only.
+```
+
+### 37.3 Funding Rate And Carry Risk
+
+For perpetual futures, funding matters.
+
+Need:
+
+```text
+current funding rate
+next funding time
+funding history
+long/short funding bias
+expected holding time across funding window
+```
+
+Rules:
+
+```text
+Avoid entering shortly before hostile funding unless edge is strong.
+Penalize trades that need long holding during bad funding.
+Include funding in expected value.
+```
+
+### 37.4 Order Book And Liquidity Depth
+
+Need real-time depth:
+
+```text
+bid/ask spread
+depth at entry zone
+depth near stop zone
+depth near TP zone
+order book imbalance
+slippage estimate for planned size
+```
+
+Why:
+
+```text
+Limit entry quality and fill probability cannot be accurate from candles alone.
+```
+
+### 37.5 Volatility Regime By Symbol
+
+Need rolling stats per symbol:
+
+```text
+5m ATR percentile
+15m ATR percentile
+1h ATR percentile
+wick frequency
+shock candle frequency
+mean reversion frequency
+trend continuation frequency
+```
+
+Use per-symbol baselines.
+
+Example:
+
+```text
+SOL normal volatility is not BTC normal volatility.
+XAUT normal volatility is not DOGE normal volatility.
+```
+
+### 37.6 Market Regime And Correlation Matrix
+
+Need portfolio-level view:
+
+```text
+BTC regime
+ETH/BTC relative strength
+altcoin beta regime
+metal vs crypto correlation
+current correlation between open positions
+risk-on/risk-off state
+```
+
+Why:
+
+```text
+Five crypto longs may be one correlated trade, not five independent trades.
+```
+
+### 37.7 Event Calendar
+
+Need event risk:
+
+```text
+FOMC
+CPI/PPI/NFP
+Fed speeches
+ETF/news events
+major unlocks
+exchange maintenance
+token-specific announcements
+funding windows
+```
+
+Rules:
+
+```text
+Reduce risk before high-impact events.
+Do not place passive limits that may fill during news shock unless strategy explicitly allows it.
+```
+
+### 37.8 Position State And Reconciliation
+
+Need exact live state:
+
+```text
+positions
+open orders
+trigger orders
+average entry
+realized/unrealized PnL
+fees paid
+margin mode
+leverage
+liquidation price
+available margin
+```
+
+Hard rule:
+
+```text
+Never assume order state. Always reconcile after every write action.
+```
+
+### 37.9 Strategy Versioning
+
+Every trade must know which strategy made it.
+
+Fields:
+
+```text
+strategy_version
+symbol_profile_version
+scoring_model_version
+risk_model_version
+TradingAgents_prompt_version
+executor_version
+```
+
+Why:
+
+```text
+If performance changes, we must know which version caused it.
+```
+
+### 37.10 Backtest / Replay Data
+
+Need historical replay for entry logic:
+
+```text
+candles
+order book snapshots if possible
+signals generated
+limits placed
+would_fill
+would_hit_TP
+would_hit_SL
+missed entry outcomes
+```
+
+Minimum before live:
+
+```text
+Run replay on at least 30-90 days per primary symbol if data is available.
+```
+
+### 37.11 Psychological / Operational Rules
+
+Even automated trader needs behavioral rules:
+
+```text
+no revenge trading after loss
+no forced trades near daily close
+no increasing risk after missing target
+no disabling stops
+no live mode without explicit approval
+```
+
+### 37.12 Health Monitoring
+
+Need bot/system health checks:
+
+```text
+API latency
+BingX error rate
+data freshness
+clock drift
+order reconciliation delay
+LLM/TradingAgents timeout rate
+journal write success
+OpenClaw notify success
+```
+
+If unhealthy:
+
+```text
+stop new entries
+manage exits only
+notify user
+```
+
+### 37.13 Minimum Data Needed Before V1 Read-Only Scanner
+
+To build V1 scanner later, need:
+
+```text
+symbol universe
+BingX contract metadata
+1m/5m/15m/1h/4h klines
+ticker/spread
+order book depth
+account balance/positions read-only
+journal storage schema
+TradingAgents structured review prompt
+OpenClaw notification target
+```
+
+### 37.14 Minimum Data Needed Before V2 VST Execution
+
+Before placing VST orders, need:
+
+```text
+validated order precision
+min size/min notional
+margin/leverage mode
+position mode: one-way vs hedge
+SL/TP order behavior tested
+cancel/replace behavior tested
+reconcile by clientOrderId tested
+failure handling tested for 429/418/504/network timeout
+```
+
+### 37.15 Readiness Checklist
+
+```text
+[ ] Per-symbol contract metadata loaded
+[ ] Fee/slippage/funding model defined
+[ ] Stable universe finalized
+[ ] Entry scoring tested read-only
+[ ] TradingAgents structured review tested
+[ ] Journal writes complete signal/order/position records
+[ ] Daily review computes target level state
+[ ] OpenClaw notifications tested
+[ ] VST order lifecycle tested with tiny size
+[ ] Break-even after TP1 tested
+[ ] DCA/add risk accounting tested
+[ ] Emergency stop/cancel-all tested
+```
+
+Conclusion:
+
+```text
+The plan is broad enough for a real trader design.
+The next missing layer is data specification and read-only scanner design, not execution code yet.
+```
