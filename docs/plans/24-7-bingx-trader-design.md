@@ -2929,3 +2929,309 @@ When coding starts, build in this order:
 ```
 
 Do not build executor before entry scoring and journal labels exist.
+
+## 36. TradingAgents Role In Parameter Generation And Scoring
+
+User question:
+
+```text
+Can TradingAgents produce parameters or score entries itself?
+```
+
+Answer:
+
+```text
+Yes, but with guardrails.
+```
+
+TradingAgents should act as:
+
+- thesis reviewer
+- parameter proposer
+- risk critic
+- score contributor
+- explanation generator
+
+But it should not be the only scoring authority.
+
+Reason:
+
+```text
+LLM scores can drift, overfit narrative, or score different symbols inconsistently.
+A deterministic scoring engine is still needed to normalize features and compare 20 pairs fairly.
+```
+
+### 36.1 Division Of Responsibility
+
+```text
+Deterministic engine:
+- computes raw market features
+- finds candidate zones
+- calculates RR, fill probability, volatility, spread, liquidity
+- normalizes scores across all symbols
+- enforces hard risk rules
+
+TradingAgents:
+- reviews top candidate plans
+- proposes better entry/SL/TP if thesis disagrees
+- identifies hidden risks
+- gives confidence and reasoning
+- can adjust score within bounded limits
+```
+
+Core rule:
+
+```text
+TradingAgents can influence score, but cannot override hard blockers.
+```
+
+Hard blockers include:
+
+```text
+no SL
+bad liquidity
+spread too wide
+apiStateOpen=false
+risk budget exceeded
+live trading not approved
+fill requires thesis invalidation
+```
+
+### 36.2 TradingAgents As Parameter Proposer
+
+For each top candidate, pass TradingAgents a structured prompt.
+
+Input:
+
+```json
+{
+  "symbol": "BTC-USDT",
+  "side": "LONG",
+  "mode": "SAFE_TARGET_MODE",
+  "current_price": 80450,
+  "candidate_limits": [80000, 79850, 79680],
+  "candidate_stops": [79500, 79380],
+  "candidate_tps": [[80500, 81000, 81500]],
+  "market_features": {},
+  "score_breakdown": {},
+  "portfolio_state": {},
+  "daily_target_state": {},
+  "symbol_profile": {}
+}
+```
+
+TradingAgents output should be structured:
+
+```json
+{
+  "action": "APPROVE|WAIT|ADJUST|REJECT",
+  "direction": "LONG|SHORT|NONE",
+  "confidence": 0,
+  "recommended_limit": 0,
+  "recommended_stop": 0,
+  "recommended_tp": [0, 0, 0],
+  "max_risk_multiplier": 0,
+  "entry_quality_score": 0,
+  "thesis_score": 0,
+  "risk_flags": [],
+  "invalidation": "",
+  "reasoning": ""
+}
+```
+
+Allowed actions:
+
+```text
+APPROVE: candidate is good as-is.
+WAIT: thesis okay but entry timing not good.
+ADJUST: use different limit/SL/TP.
+REJECT: no trade.
+```
+
+### 36.3 TradingAgents As Score Contributor
+
+TradingAgents can provide these scores:
+
+```text
+thesis_score           0-10
+entry_quality_opinion  0-10
+risk_flag_score        0-10
+confidence             0-100
+```
+
+Convert into deterministic component:
+
+```text
+TradingAgents Thesis Score 0-5
+```
+
+Mapping:
+
+```text
+APPROVE + confidence >= 85: 5
+APPROVE + confidence 70-84: 4
+ADJUST + confidence >= 70: 3
+WAIT: 2
+REJECT: 0-1
+```
+
+Bounded influence:
+
+```text
+final_entry_score = deterministic_score + tradingagents_adjustment
+tradingagents_adjustment range = -10 to +5
+```
+
+Reason:
+
+- TradingAgents can veto or penalize heavily.
+- TradingAgents should not pump a weak quantitative setup too much.
+
+### 36.4 TradingAgents Parameter Validation
+
+If TradingAgents proposes parameters, validate them.
+
+Validation rules:
+
+```text
+recommended_limit must be inside valid structure zone
+recommended_stop must define acceptable risk
+recommended_tp must satisfy RR threshold
+recommended_risk must fit budget
+recommended_limit must not require thesis invalidation to fill
+recommended leverage must not exceed cap
+```
+
+If validation fails:
+
+```text
+Reject TradingAgents adjustment and keep deterministic plan or reject candidate.
+```
+
+### 36.5 Two-Pass Review
+
+Use two passes only for top candidates to control cost.
+
+Pass 1: deterministic scoring.
+
+```text
+Scan 20 symbols.
+Generate many candidate entries.
+Keep top 5-8 candidate plans.
+```
+
+Pass 2: TradingAgents review.
+
+```text
+Ask TradingAgents to review top 5-8 plans.
+Apply bounded score adjustment.
+Rank final top entries.
+```
+
+This avoids asking TradingAgents to deeply analyze all low-quality setups.
+
+### 36.6 TradingAgents Veto Power
+
+TradingAgents can veto when:
+
+```text
+hidden macro/news risk
+thesis conflicts with setup
+market regime changed
+entry timing is poor
+risk/reward is misleading
+symbol-specific behavior warns against entry
+```
+
+Veto result:
+
+```text
+candidate becomes WAIT or REJECT
+no order placed
+journal records veto reason
+```
+
+But if TradingAgents is uncertain:
+
+```text
+It should lower score, not hard veto.
+```
+
+### 36.7 TradingAgents Learning From Journal
+
+TradingAgents should receive compact historical context per symbol.
+
+Example context:
+
+```text
+BTC-USDT last 30 trades:
+- pullback_to_15m_ema: win_rate 58%, expectancy +0.24R
+- breakout_retest: win_rate 62%, expectancy +0.31R
+- deep_dca: win_rate 40%, expectancy -0.18R
+Common failure: SL too tight during high ATR sessions.
+```
+
+Then ask:
+
+```text
+Does this candidate match a historically profitable profile for this symbol?
+What parameter should be adjusted based on journal evidence?
+```
+
+### 36.8 TradingAgents Self-Scoring Accuracy
+
+Journal must evaluate TradingAgents itself.
+
+Record:
+
+```text
+TradingAgents action
+TradingAgents confidence
+TradingAgents recommended params
+whether recommendation was used
+outcome_R
+whether TA improved deterministic plan
+whether TA veto avoided loss
+whether TA rejected a trade that would have won
+```
+
+Metrics:
+
+```text
+TA_approval_win_rate
+TA_veto_quality
+TA_adjustment_quality
+TA_confidence_calibration
+TA_false_reject_rate
+TA_false_approve_rate
+```
+
+If TradingAgents performs poorly:
+
+```text
+reduce its score weight
+make it advisory only
+improve prompt/context
+```
+
+If TradingAgents performs well:
+
+```text
+increase its score weight within bounded limits
+allow stronger veto authority
+use it earlier in candidate ranking
+```
+
+### 36.9 Recommended Initial Setup
+
+Initial configuration:
+
+```text
+TradingAgents can propose limit/SL/TP.
+TradingAgents contributes up to +5 points.
+TradingAgents can subtract up to -10 points.
+TradingAgents can veto only with clear risk reason.
+Hard risk engine always has final authority.
+```
+
+This gives TradingAgents meaningful power without letting it hallucinate trades.
