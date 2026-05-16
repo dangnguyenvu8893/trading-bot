@@ -229,3 +229,7 @@ data/stable_monitor/*.log
 data/stable_monitor/*.pid
 data/trading_journal/*.jsonl
 data/trading_journal/latest_market_brief.json
+
+data/execution/
+
+data/journal/
