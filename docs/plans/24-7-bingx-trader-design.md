@@ -1474,3 +1474,419 @@ Max leverage initial: 2x or 3x?
 Should XAUT/SILVER have separate lower leverage cap?
 Should TP1 always be 1R, or dynamic at nearby liquidity zone?
 ```
+
+## 32. Daily Profit Objective And Symbol-Specific Strategy Profiles
+
+User preference:
+
+```text
+Maximize profit, but minimum target should be +0.25% total equity per day.
+Each trading pair needs its own strategy profile and journal evaluation, not one generic rule for all pairs.
+```
+
+### 32.1 Daily Profit Target
+
+Daily minimum target:
+
+```text
+daily_min_profit_target = +0.25% equity
+```
+
+With VST equity 228,963.2954:
+
+```text
+0.25% daily target = 572.41 VST/day
+```
+
+This target is not a reason to force bad trades.
+
+Rule:
+
+```text
+The system should actively seek enough qualified trades to reach or exceed +0.25% daily equity, but must not enter sub-threshold setups only because the daily target is not reached yet.
+```
+
+Daily performance zones:
+
+```text
+< 0%: recovery mode, reduce aggression
+0% to +0.25%: active opportunity seeking
++0.25% to +0.75%: target met, continue only A-grade setups
++0.75% to +1.50%: strong day, reduce new risk unless A+ setup
+> +1.50%: protect day, trade only exceptional setups or manage open winners
+```
+
+### 32.2 Aggression Based On Daily PnL
+
+Risk adjustment by daily state:
+
+```text
+Daily PnL <= -1.0%: reduce new risk by 50%
+Daily PnL <= -1.5%: stop new entries
+Daily PnL 0% to +0.25%: normal risk
+Daily PnL +0.25% to +0.75%: normal risk only for score >= 85
+Daily PnL +0.75% to +1.50%: half risk unless score >= 92
+Daily PnL > +1.50%: no new trades unless score >= 95
+```
+
+Purpose:
+
+- Before target: be active but still selective.
+- After target: protect gains and avoid giving back the day.
+- Strong days: let existing winners run, avoid overtrading.
+
+### 32.3 Daily Target Versus Trade Count
+
+The system should not measure effort by number of trades.
+
+Good day:
+
+```text
+1-3 clean trades reaching +0.25% or more
+```
+
+Bad day:
+
+```text
+10 weak trades trying to force target
+```
+
+Opportunity policy:
+
+```text
+If no setup passes score threshold, do not trade.
+If multiple setups pass, allocate enough risk to make target realistic.
+```
+
+### 32.4 Required Expected Value For Daily Target
+
+Each candidate should estimate expected value.
+
+```text
+expected_R = win_probability * avg_win_R - loss_probability * avg_loss_R
+expected_profit = planned_risk * expected_R
+```
+
+For the daily target:
+
+```text
+sum(expected_profit of active approved trades) should be >= 0.25% equity when enough setups exist.
+```
+
+But:
+
+```text
+Never lower score thresholds just to make expected_profit reach target.
+```
+
+### 32.5 Symbol-Specific Strategy Profiles
+
+Each symbol has its own profile.
+
+Profile fields:
+
+```text
+symbol
+class: core_crypto | alt_crypto | metal | defensive
+preferred_side_bias
+preferred_timeframes
+volatility_band
+spread_threshold
+min_volume_threshold
+limit_entry_style
+stop_style
+TP_style
+DCA_allowed
+DCA_style
+max_leverage
+max_risk_pct
+correlation_group
+known_behavior_notes
+avoid_conditions
+journal_stats
+last_reviewed_at
+```
+
+Reason:
+
+```text
+BTC is not DOGE.
+XAUT is not SOL.
+AAVE is not TRX.
+Each pair has different volatility, liquidity, wick behavior, trend persistence, and mean-reversion quality.
+```
+
+### 32.6 Initial Symbol Profiles
+
+#### BTC-USDT
+
+```text
+class: core_crypto
+role: market leader, benchmark risk asset
+style: trend-following pullback + breakout confirmation
+preferred_timeframes: 4h/1h for direction, 15m/5m for entry
+limit_entry_style: pullback to 15m EMA/VWAP/support after 1h trend confirms
+stop_style: below/above 15m structure or ATR stop
+TP_style: 1R/2R/runner
+DCA_allowed: yes, only if BTC regime still supports thesis
+max_leverage: 3x
+max_risk_pct: normal
+avoid_conditions: shock candle, liquidation cascade, macro news spike, funding extreme
+```
+
+#### ETH-USDT
+
+```text
+class: core_crypto
+role: high-liquidity beta asset
+style: trend-following and ETH/BTC relative strength check
+preferred_timeframes: 4h/1h/15m
+limit_entry_style: pullback to structure when ETH confirms with BTC or shows clear relative strength
+stop_style: 15m swing + ATR buffer
+TP_style: 1R/2R/runner
+DCA_allowed: yes, but avoid if BTC diverges strongly against position
+max_leverage: 3x
+avoid_conditions: ETH underperforms BTC while long, high gas/news/event risk
+```
+
+#### XAUT-USDT
+
+```text
+class: metal/defensive
+role: stability and diversification
+style: slower trend, range support/resistance, macro-aware
+preferred_timeframes: 4h/1h, entry on 15m
+limit_entry_style: support/resistance pullback, avoid chasing
+stop_style: wider technical stop, lower leverage
+TP_style: conservative 50/30/20 if volatility is low
+DCA_allowed: limited, only at strong structure levels
+max_leverage: 2x
+avoid_conditions: gold news spike, dollar/yield shock, wide spread
+```
+
+#### BNB-USDT
+
+```text
+class: core_crypto
+role: large-cap exchange beta
+style: trend pullback with stricter event-risk filter
+preferred_timeframes: 1h/15m
+limit_entry_style: clean pullback only, no chase
+stop_style: structure stop
+TP_style: 1R/2R/runner
+DCA_allowed: yes but smaller than BTC/ETH
+max_leverage: 2-3x
+avoid_conditions: exchange/legal/news risk, sudden liquidity drop
+```
+
+#### LTC-USDT
+
+```text
+class: older large-cap crypto
+role: moderate volatility, often cleaner ranges
+style: range breakout/retest or mean-reversion pullback
+preferred_timeframes: 1h/15m
+limit_entry_style: retest of breakout or range edge
+stop_style: outside range/swing
+TP_style: 1R/2R, smaller runner
+DCA_allowed: yes, if range structure remains valid
+max_leverage: 2-3x
+avoid_conditions: dead volume, fake breakout, BTC regime conflict
+```
+
+#### SOL-USDT
+
+```text
+class: high-beta crypto
+role: opportunity secondary, more volatile
+style: momentum continuation only when structure is clean
+preferred_timeframes: 1h/15m/5m
+limit_entry_style: deeper pullback required; avoid late chase
+stop_style: wider ATR-aware stop
+TP_style: faster partials, 50/30/20 if choppy
+DCA_allowed: limited, score >= 88
+max_leverage: 2x
+avoid_conditions: wick-heavy regime, chain/news shock, BTC risk-off
+```
+
+#### XRP-USDT
+
+```text
+class: large-cap event-sensitive crypto
+role: liquidity but headline risk
+style: range trading unless breakout confirmed
+preferred_timeframes: 4h/1h/15m
+limit_entry_style: range edge or retest, avoid mid-range
+stop_style: outside range
+TP_style: conservative targets unless breakout confirmed
+DCA_allowed: limited
+max_leverage: 2x
+avoid_conditions: legal/news pump, sudden social spike
+```
+
+#### TRX-USDT
+
+```text
+class: lower-volatility large-cap crypto
+role: stable secondary candidate
+style: slow trend/range strategy
+preferred_timeframes: 1h/15m
+limit_entry_style: range pullback, high fill probability
+stop_style: tight but outside range noise
+TP_style: conservative, smaller R may be acceptable only with high win probability
+DCA_allowed: yes, small adds
+max_leverage: 2x
+avoid_conditions: low movement, poor RR, stale liquidity
+```
+
+#### LINK-USDT
+
+```text
+class: mid/large-cap crypto
+role: secondary trend candidate
+style: trend pullback, avoid chop
+preferred_timeframes: 1h/15m
+limit_entry_style: pullback to trend support
+stop_style: 15m swing + ATR
+TP_style: 1R/2R/runner
+DCA_allowed: only if score >= 85
+max_leverage: 2x
+avoid_conditions: sideways chop, BTC/ETH conflict
+```
+
+#### DOGE-USDT
+
+```text
+class: meme-large-cap but liquid
+role: secondary only, not primary stable
+style: only trade clean high-score setups
+preferred_timeframes: 1h/15m/5m
+limit_entry_style: deeper discount required
+stop_style: wider ATR stop, smaller size
+TP_style: faster partials
+DCA_allowed: very limited, score >= 90
+max_leverage: 1-2x
+avoid_conditions: social pump, wick expansion, sudden news
+```
+
+#### NCCOXAG2USD-USDT / SILVER(XAG)-USDT
+
+```text
+class: metal/defensive
+role: diversification, lower crypto beta
+style: macro-aware trend/range similar to XAUT but separate profile
+preferred_timeframes: 4h/1h/15m
+limit_entry_style: range/support-resistance pullback
+stop_style: wider technical stop, low leverage
+TP_style: conservative partials
+DCA_allowed: limited at major levels
+max_leverage: 2x
+avoid_conditions: VST apiStateOpen=false, wide spread, low liquidity, dollar/yield shock
+```
+
+### 32.7 Per-Symbol Journal
+
+Journal must store both global trade data and symbol-specific behavior.
+
+Per-symbol journal fields:
+
+```text
+symbol
+strategy_profile_version
+setup_type
+score_components
+entry_style
+limit_distance_pct
+fill_probability_score
+actual_fill_latency
+entry_quality_after_review
+SL_distance_pct
+TP1_hit
+TP2_hit
+TP3_hit
+break_even_moved
+DCA_count
+DCA_quality
+max_adverse_excursion
+max_favorable_excursion
+exit_reason
+PnL_R
+net_PnL_pct_equity
+notes
+```
+
+Per-symbol rolling stats:
+
+```text
+trades_count
+win_rate
+avg_R
+expectancy_R
+profit_factor
+avg_fill_latency
+limit_fill_rate
+TP1_hit_rate
+break_even_stop_rate
+DCA_success_rate
+best_setup_type
+worst_setup_type
+recommended_adjustments
+```
+
+### 32.8 Symbol Profile Review
+
+Daily review updates each profile.
+
+Questions:
+
+```text
+Which symbols helped reach daily target?
+Which symbols consumed risk but did not move?
+Which symbols had good signals but poor fills?
+Which symbols had too many wick stops?
+Which symbols deserve lower/higher max risk?
+Which entry style worked best per symbol?
+```
+
+Profile update examples:
+
+```text
+BTC-USDT: pullback entries after 1h trend worked; keep.
+SOL-USDT: limit too close caused wick stops; require deeper discount.
+XAUT-USDT: low volatility made 2R too slow; use 50/30/20 conservative partials.
+DOGE-USDT: social spike caused bad fills; increase avoid threshold.
+```
+
+### 32.9 Daily Target Review
+
+Daily report must include:
+
+```text
+starting_equity
+ending_equity
+daily_pnl_pct
+minimum_target_hit: true/false
+best_symbol
+worst_symbol
+best_strategy_profile
+worst_strategy_profile
+total_signals
+total_orders
+total_fills
+missed_high_score_setups
+changes_recommended
+```
+
+If daily target not hit:
+
+```text
+Do not automatically increase risk next day.
+First identify cause: no setups, poor execution, wrong symbols, too tight SL, too greedy TP, or TradingAgents veto.
+```
+
+If daily target hit:
+
+```text
+Record what worked and preserve gains.
+Do not overfit from one day.
+```
