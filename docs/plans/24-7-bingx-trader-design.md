@@ -2406,3 +2406,526 @@ Hard rule:
 ```text
 Do not let higher-risk mode threaten the level validation day. Once target is reached, the system should preserve enough profit that the day still counts as target-hit unless an open protected winner has strong positive expectancy.
 ```
+
+## 35. Entry Discovery And Accurate Scoring Calibration
+
+User question:
+
+```text
+How do we find suitable entries and score them accurately?
+```
+
+Answer:
+
+- Do not score from one indicator.
+- Build entries from market structure + volatility + liquidity + fill probability.
+- Use TradingAgents as thesis validation, not as raw entry calculator.
+- Calibrate scores daily from journal outcomes.
+
+### 35.1 Entry Discovery Pipeline
+
+For each symbol and side:
+
+```text
+1. Detect regime.
+2. Detect direction bias.
+3. Find valid structure zones.
+4. Generate candidate limit prices.
+5. Simulate fill probability.
+6. Calculate SL and TP from each limit price.
+7. Score each candidate entry.
+8. Ask TradingAgents to review top candidates.
+9. Rank across all symbols.
+10. Place only highest-quality approved entries.
+```
+
+Important:
+
+```text
+A symbol can have multiple candidate entries.
+The system should score entry plans, not just symbols.
+```
+
+Example:
+
+```text
+BTC-USDT may produce:
+- LONG pullback to 15m EMA
+- LONG deeper pullback to 1h support
+- SHORT breakdown retest
+
+Each plan gets its own score.
+```
+
+### 35.2 Market Structure Zones
+
+Entry zones are created from objective structure.
+
+Long candidate zones:
+
+```text
+15m EMA/VWAP pullback
+1h support retest
+previous breakout retest
+order block / demand zone
+range low after bullish confirmation
+fib 0.382-0.618 pullback if trend is clean
+```
+
+Short candidate zones:
+
+```text
+15m EMA/VWAP pullback from below
+1h resistance retest
+previous breakdown retest
+supply zone
+range high after bearish confirmation
+fib 0.382-0.618 retracement in downtrend
+```
+
+Reject zones:
+
+```text
+mid-range with no edge
+too close to invalidation
+inside shock candle body without confirmation
+near illiquid wick only
+entry where fill means thesis probably broke
+```
+
+### 35.3 Candidate Limit Price Generation
+
+For each valid zone, generate a limit price.
+
+Long examples:
+
+```text
+limit_1 = nearest 15m EMA or VWAP support
+limit_2 = 0.382 pullback of impulse
+limit_3 = previous breakout level retest
+limit_4 = top of demand zone for higher fill probability
+```
+
+Short examples:
+
+```text
+limit_1 = nearest 15m EMA/VWAP resistance
+limit_2 = 0.382 retracement upward
+limit_3 = previous breakdown level retest
+limit_4 = bottom of supply zone for higher fill probability
+```
+
+Then adjust for order book:
+
+```text
+Long: place slightly above dense support bid zone if structure valid.
+Short: place slightly below dense resistance ask zone if structure valid.
+```
+
+Goal:
+
+```text
+The entry should be attractive but not so greedy that it misses every good trade.
+```
+
+### 35.4 Entry Quality Metrics
+
+Each candidate entry stores metrics:
+
+```text
+entry_distance_pct
+entry_discount_vs_market_pct
+stop_distance_pct
+tp1_distance_pct
+rr_to_tp1
+rr_to_tp2
+fill_probability_pct
+expected_fill_time_minutes
+structure_validity_score
+liquidity_depth_score
+spread_score
+invalidation_risk_score
+```
+
+These become scoring inputs.
+
+### 35.5 Entry Score 0-100
+
+Entry score is separate from symbol score.
+
+```text
+entry_score =
+  structure_score      0-20
++ price_quality_score  0-15
++ fill_probability     0-15
++ risk_reward_score    0-15
++ liquidity_score      0-10
++ volatility_score     0-10
++ timing_score         0-10
++ thesis_score         0-5
+```
+
+Execution thresholds:
+
+```text
+SAFE_TARGET_MODE: entry_score >= 82
+OPPORTUNITY_EXPANSION_MODE: entry_score >= 85
+HIGH_RISK_SECONDARY: entry_score >= 90
+DCA/add: entry_score >= 88
+```
+
+### 35.6 Structure Score 0-20
+
+Measures whether entry is based on real technical structure.
+
+```text
++5 higher timeframe supports direction
++4 entry zone aligns with 15m/1h structure
++3 nearby invalidation is clear
++3 zone has prior reaction or volume confirmation
++3 no major opposing level before TP1
++2 trendline/EMA/VWAP confluence
+```
+
+Low score if:
+
+```text
+entry is in middle of range
+no clear invalidation
+price is chasing impulse
+support/resistance already broken
+```
+
+### 35.7 Price Quality Score 0-15
+
+Measures whether limit price is genuinely good.
+
+Long:
+
+```text
+better price = deeper pullback without breaking structure
+```
+
+Short:
+
+```text
+better price = higher retracement without breaking structure
+```
+
+Score guide:
+
+```text
+0-3: chasing, little edge over market entry
+4-7: acceptable but not attractive
+8-11: good pullback price
+12-15: excellent price near structure with thesis intact
+```
+
+Penalty:
+
+```text
+If price is too greedy and unlikely to fill, price_quality can be high but fill_probability will be low. Both must be balanced.
+```
+
+### 35.8 Fill Probability Score 0-15
+
+Estimate whether the limit order can realistically fill before the setup expires.
+
+Inputs:
+
+```text
+distance_to_limit_pct
+5m ATR pct
+15m ATR pct
+recent wick depth
+pullback frequency
+order book depth near limit
+time since impulse
+mean reversion tendency for this symbol
+```
+
+Simple model:
+
+```text
+expected_pullback_pct = median recent wick depth + 0.5 * 5m ATR
+fill_probability_raw = expected_pullback_pct / distance_to_limit_pct
+```
+
+Map to score:
+
+```text
+>= 1.5: 13-15 likely fill
+1.0-1.5: 10-12 reasonable fill
+0.7-1.0: 7-9 possible
+0.4-0.7: 4-6 unlikely
+<0.4: 0-3 too greedy
+```
+
+But cap score if structure breaks before fill:
+
+```text
+If fill requires breaking invalidation zone, fill_probability_score = 0.
+```
+
+### 35.9 Risk/Reward Score 0-15
+
+Use planned limit, SL, and TP.
+
+```text
+RR_TP1 = abs(TP1 - entry) / abs(entry - SL)
+RR_TP2 = abs(TP2 - entry) / abs(entry - SL)
+```
+
+Score guide:
+
+```text
+RR_TP2 < 1.5: 0-4
+1.5 <= RR_TP2 < 2.0: 5-8
+2.0 <= RR_TP2 < 3.0: 9-12
+>= 3.0 with realistic TP: 13-15
+```
+
+Penalty:
+
+```text
+TP is blocked by strong nearby resistance/support
+SL is too tight and likely noise
+SL too wide makes size tiny
+```
+
+### 35.10 Liquidity Score 0-10
+
+Inputs:
+
+```text
+spread_pct
+24h volume
+top-of-book depth
+depth within 0.1%-0.3%
+slippage estimate for planned size
+```
+
+Score guide:
+
+```text
+9-10: very liquid, tight spread, safe size
+6-8: acceptable
+3-5: trade only small size
+0-2: reject
+```
+
+### 35.11 Volatility Score 0-10
+
+Good volatility:
+
+```text
+enough to reach TP
+not too chaotic for SL
+```
+
+Score guide:
+
+```text
+9-10: clean volatility, directional movement
+6-8: normal tradable volatility
+3-5: choppy or too quiet
+0-2: shock candle / unstable
+```
+
+### 35.12 Timing Score 0-10
+
+Inputs:
+
+```text
+candle close confirmation
+session liquidity
+time since signal
+proximity to news/funding event
+momentum slowing into limit zone
+```
+
+Good timing:
+
+```text
+entry after impulse cools down
+entry near pullback completion
+no major event immediately ahead
+```
+
+Bad timing:
+
+```text
+entry right before high-impact event
+late chase after long candle
+entry during liquidity gap
+```
+
+### 35.13 TradingAgents Thesis Score 0-5
+
+TradingAgents reviews only top candidates to save cost.
+
+Prompt should include:
+
+```text
+symbol
+side
+regime
+entry limit
+SL
+TP ladder
+score breakdown
+risk flags
+recent candles summary
+liquidity/spread
+current portfolio exposure
+```
+
+Score mapping:
+
+```text
+5: strongly supports entry and timing
+4: supports, minor risks
+3: neutral, no veto
+2: prefers wait
+1: warns against timing
+0: avoid/veto
+```
+
+### 35.14 Accuracy Calibration From Journal
+
+Scoring becomes accurate only after feedback.
+
+Every entry plan is later labeled:
+
+```text
+filled: true/false
+fill_was_good: true/false
+would_have_hit_TP1: true/false
+would_have_hit_SL: true/false
+actual_R
+max_adverse_excursion
+max_favorable_excursion
+```
+
+Calibration questions:
+
+```text
+Did high fill_probability entries actually fill?
+Did high structure_score trades avoid invalidation?
+Did high price_quality miss too often?
+Did high RR trades reach TP or were targets unrealistic?
+Which score components predict profit for each symbol?
+```
+
+### 35.15 Missed Trade Learning
+
+Important: journal missed entries too.
+
+If limit order did not fill:
+
+```text
+record if market reached TP without us
+measure distance missed by
+label limit as too_greedy / correct_skip / expired
+```
+
+Missed trade fields:
+
+```text
+planned_limit
+lowest_price_after_signal for long / highest_price_after_signal for short
+miss_distance_pct
+would_TP1_have_hit_from_market_entry
+would_SL_have_hit
+lesson
+```
+
+This teaches whether to place limit closer or wait deeper.
+
+### 35.16 Per-Symbol Calibration
+
+Each symbol has its own calibration weights.
+
+Example:
+
+```text
+BTC: structure_score predicts well; fill_probability can be moderate.
+SOL: fill_probability must be high and stop wider.
+XAUT: price_quality matters more than momentum.
+DOGE: volatility penalty must be stronger.
+```
+
+After enough samples:
+
+```text
+symbol_entry_score = weighted sum using per-symbol weights
+```
+
+Initial default weights are shared, then update from journal.
+
+### 35.17 Score Reliability Grade
+
+Each score should include reliability.
+
+```text
+A: enough data, clean market, indicators agree
+B: enough data, minor conflicts
+C: limited data or mixed signals
+D: unreliable, do not execute unless exceptional
+```
+
+Execution requires:
+
+```text
+SAFE_TARGET_MODE: reliability >= B
+OPPORTUNITY_EXPANSION_MODE: reliability >= B for normal, A for high-risk
+```
+
+### 35.18 Entry Plan Output Format
+
+Every candidate entry plan should look like:
+
+```json
+{
+  "symbol": "BTC-USDT",
+  "side": "LONG",
+  "mode": "SAFE_TARGET_MODE",
+  "entry_type": "LIMIT",
+  "limit_price": 80000,
+  "current_price": 80450,
+  "stop_price": 79500,
+  "tp": [80500, 81000, 81500],
+  "entry_score": 88,
+  "score_breakdown": {
+    "structure": 18,
+    "price_quality": 12,
+    "fill_probability": 11,
+    "risk_reward": 13,
+    "liquidity": 9,
+    "volatility": 8,
+    "timing": 8,
+    "thesis": 4
+  },
+  "fill_probability_pct": 72,
+  "expected_fill_time_minutes": 90,
+  "rr_to_tp2": 2.0,
+  "reliability": "B",
+  "blockers": []
+}
+```
+
+### 35.19 Implementation Order Later
+
+When coding starts, build in this order:
+
+```text
+1. Market feature collector
+2. Structure zone detector
+3. Limit candidate generator
+4. Entry scoring engine
+5. Journal labels for filled/missed plans
+6. TradingAgents review prompt for top candidates
+7. Per-symbol calibration weights
+```
+
+Do not build executor before entry scoring and journal labels exist.
