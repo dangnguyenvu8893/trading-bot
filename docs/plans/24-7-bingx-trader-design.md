@@ -894,3 +894,88 @@ rank symbol side score limit fill_prob RR risk_pct TA_conf action
 1    BTC    LONG 88    ...   78%       2.1 0.25%    82      watch/place_when_enabled
 2    SOL    SHORT 84   ...   65%       1.9 0.20%    76      watch
 ```
+
+## 29. Stable-First Trading Universe
+
+User preference: prioritize stable markets. Avoid highly explosive/pump-prone symbols at the beginning.
+
+Only scan and score `primary_symbols` and `secondary_symbols` for now. Do not touch `avoid_initial` unless the user explicitly changes the policy.
+
+Primary symbols:
+
+```text
+BTC-USDT
+ETH-USDT
+XAUT-USDT
+BNB-USDT
+LTC-USDT
+```
+
+Secondary symbols:
+
+```text
+SOL-USDT
+XRP-USDT
+BCH-USDT
+LINK-USDT
+TRX-USDT
+ADA-USDT
+DOT-USDT
+AVAX-USDT
+NEAR-USDT
+ATOM-USDT
+UNI-USDT
+OP-USDT
+ARB-USDT
+AAVE-USDT
+DOGE-USDT
+NCCOXAG2USD-USDT
+```
+
+Silver note:
+
+```text
+BingX silver contract symbol: NCCOXAG2USD-USDT
+Display name: SILVER(XAG)-USDT
+```
+
+BingX contract check on 2026-05-16:
+
+```text
+VST/demo: NCCOXAG2USD-USDT exists but apiStateOpen=false and apiStateClose=false.
+Live:     NCCOXAG2USD-USDT exists and apiStateOpen=true and apiStateClose=true.
+```
+
+Rule:
+
+```text
+Do not place demo/VST orders for NCCOXAG2USD-USDT while apiStateOpen=false.
+Allow it only as read-only market observation in demo until BingX VST opens it.
+For live mode, still require normal scoring, liquidity, spread, risk, and explicit live-trading approval.
+```
+
+Avoid initially:
+
+```text
+PEPE-USDT
+WIF-USDT
+BONK-USDT
+FLOKI-USDT
+1000SHIB-USDT
+TIA-USDT
+SEI-USDT
+SUI-USDT
+INJ-USDT
+APT-USDT
+```
+
+Universe scoring policy:
+
+```text
+1. Score primary symbols first.
+2. Score secondary symbols next.
+3. Exclude avoid_initial from scanner.
+4. Prefer primary symbols when scores are close.
+5. Secondary symbols need either a higher score or clearly better limit entry to beat primary symbols.
+6. Metals (XAUT, XAG/SILVER) are treated as defensive/stability candidates, not high-beta crypto candidates.
+```
