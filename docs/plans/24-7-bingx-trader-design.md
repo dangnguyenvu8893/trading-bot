@@ -4644,3 +4644,220 @@ The trader does not chase by default.
 The trader can use market entry only for rare very-high-score confirmed moves.
 The trader journals every candidate, including missed and rejected entries.
 ```
+
+## 53. Runtime Triggers And Order Notifications
+
+User-approved trigger schedule:
+
+```text
+5m  = market micro scan: ticker, spread, order book, fill probability
+15m = entry scoring scan: primary symbols + active watchlist
+1h  = full universe scan + TradingAgents review top candidates
+1d  = daily journal review + target level update
+```
+
+### 53.1 Trigger Responsibilities
+
+#### 5m Market Micro Scan
+
+Purpose:
+
+```text
+Keep microstructure fresh.
+```
+
+Tasks:
+
+```text
+refresh ticker
+refresh spread
+refresh order book depth
+refresh short timeframe candles
+update fill probability for candidate limits
+detect if entry zones became invalid
+write micro snapshot if candidate is active
+notify only if a high-score setup changes materially
+```
+
+#### 15m Entry Scoring Scan
+
+Purpose:
+
+```text
+Find and rank actionable entries.
+```
+
+Tasks:
+
+```text
+scan primary symbols
+scan active secondary/watchlist symbols
+generate candidate limit entries
+calculate entry_score and final_entry_score
+apply hard blockers
+update signal journal
+notify if candidate crosses actionable threshold
+```
+
+#### 1h Full Universe Scan + TradingAgents Review
+
+Purpose:
+
+```text
+Perform deeper analysis and TradingAgents review.
+```
+
+Tasks:
+
+```text
+scan primary + secondary universe
+rank top candidate plans
+send top candidates to TradingAgents
+apply TradingAgents score adjustment/veto
+publish final ranked table
+notify if a candidate is ready for order placement or watchlist priority
+```
+
+#### 1d Daily Journal Review
+
+Purpose:
+
+```text
+Learn and update strategy state.
+```
+
+Tasks:
+
+```text
+calculate daily PnL and target hit status
+update target level ladder
+review symbol profiles
+review missed entries
+review TradingAgents accuracy
+review DCA/add performance
+propose strategy adjustments
+notify daily summary
+```
+
+### 53.2 Order-State Notification Rule
+
+User requirement:
+
+```text
+When order state changes, notify me.
+```
+
+Notify immediately for:
+
+```text
+limit order placed
+order adjusted/replaced
+order canceled
+entry filled
+partial fill
+SL placed
+SL moved
+SL failed to place or modify
+TP placed
+TP hit
+TP1 hit and SL moved to break-even
+break-even SL hit
+profit-lock SL hit
+full position closed
+DCA/add placed
+DCA/add filled
+reconciliation error
+unprotected position detected
+```
+
+### 53.3 Notification Content
+
+Every order notification should include:
+
+```text
+symbol
+side
+action
+entry/limit/fill price
+quantity
+SL
+TP ladder
+risk amount
+risk % equity
+final_entry_score
+mode
+reason
+next action
+```
+
+Example entry placed:
+
+```text
+[trading] LIMIT PLACED - BTC-USDT LONG
+Entry: 80000
+SL: 79500
+TP: 80500 / 81000 / 81500
+Risk: 429 VST
+Score: 88.4
+Mode: SAFE_TARGET_MODE
+Reason: 1h uptrend pullback to 15m support.
+```
+
+Example fill:
+
+```text
+[trading] ENTRY FILLED - BTC-USDT LONG
+Fill: 80020
+Qty: 0.85
+SL/TP verification: in progress
+Next: place/verify SL and TP orders.
+```
+
+Example TP1:
+
+```text
+[trading] TP1 HIT - BTC-USDT LONG
+Closed: 40%
+SL moved to break-even: 80040
+Remaining: 60%
+Trade protected from net loss if SL fills normally.
+```
+
+Example critical:
+
+```text
+[trading] CRITICAL - BTC-USDT LONG
+TP1 hit but SL move to break-even failed.
+Action: retrying/reconciling; close remaining if still unprotected.
+```
+
+### 53.4 Notification Channel
+
+Use OpenClaw direct message command:
+
+```bash
+openclaw message send --channel discord --target channel:1504852470831120404 --message '[trading] ...'
+```
+
+Also write JSONL event for durable history if future Secretary automation reads it:
+
+```text
+.openclaw/outbox/events.jsonl
+```
+
+### 53.5 Execution Phase Note
+
+In V1 read-only phase:
+
+```text
+Only scan/review/daily notifications exist.
+No order-state notifications because no orders are placed.
+```
+
+In V2+ execution phase:
+
+```text
+Order monitor must run frequently enough to detect fills and protect positions.
+Use REST polling at least every 60s.
+For live trading, prefer WebSocket/user stream plus REST fallback.
+```
