@@ -2186,3 +2186,223 @@ Therefore:
 ```text
 Promotion requires consistency + controlled drawdown + clean journal evidence.
 ```
+
+## 34. Intraday Mode Switch: Safe Until Target, Opportunistic After Target
+
+User preference:
+
+```text
+Before the daily minimum profit target is reached, trade with safe strategy.
+After the daily minimum profit target is reached, allow higher-risk / higher-profit strategy.
+```
+
+This creates two intraday modes.
+
+### 34.1 Mode Definitions
+
+```text
+SAFE_TARGET_MODE
+OPPORTUNITY_EXPANSION_MODE
+PROFIT_PROTECTION_MODE
+```
+
+Mode selection:
+
+```text
+if daily_pnl_pct < current_daily_target_pct:
+    mode = SAFE_TARGET_MODE
+elif daily_pnl_pct >= current_daily_target_pct and daily_pnl_pct < strong_day_threshold:
+    mode = OPPORTUNITY_EXPANSION_MODE
+else:
+    mode = PROFIT_PROTECTION_MODE
+```
+
+Initial thresholds:
+
+```text
+current_daily_target_pct = current level target, starting at 0.25%
+strong_day_threshold = current_daily_target_pct + 0.75%
+```
+
+Example Level 1:
+
+```text
+SAFE_TARGET_MODE: daily PnL < +0.25%
+OPPORTUNITY_EXPANSION_MODE: +0.25% to +1.00%
+PROFIT_PROTECTION_MODE: > +1.00%
+```
+
+### 34.2 SAFE_TARGET_MODE
+
+Purpose:
+
+```text
+Reach the minimum daily target with high-probability setups.
+```
+
+Behavior:
+
+```text
+prefer primary symbols
+prefer stable markets
+prefer cleaner limit entries
+prefer normal or conservative TP split
+avoid high-beta/meme setups
+avoid aggressive DCA
+avoid low-liquidity symbols
+```
+
+Entry requirements:
+
+```text
+candidate_score >= 80
+limit_entry_score >= 10/15
+fill_probability_score >= 3/4
+TradingAgents must be aligned or neutral-positive
+RR >= 1.5
+```
+
+Risk:
+
+```text
+use normal score-based risk
+DCA only if score >= 88
+max one new secondary-symbol position at a time unless score >= 90
+```
+
+TP style:
+
+```text
+score 75-84: 50/30/20
+score >=85: 40/40/20
+move SL to break-even after TP1
+```
+
+### 34.3 OPPORTUNITY_EXPANSION_MODE
+
+Purpose:
+
+```text
+After daily target is secured, pursue additional profit with controlled higher-risk setups.
+```
+
+Allowed changes:
+
+```text
+allow secondary symbols more often
+allow high-momentum continuation if score is high
+allow slightly wider stops if RR remains good
+allow DCA/adds when thesis improves
+allow runner portion to stay open longer
+```
+
+Entry requirements:
+
+```text
+candidate_score >= 85 for normal trades
+candidate_score >= 90 for higher-risk secondary symbols
+TradingAgents must not say AVOID
+RR >= 1.8 preferred
+```
+
+Risk:
+
+```text
+base risk may stay normal or increase by +0.05% equity max inside allowed level rules
+never risk the already-secured daily target fully
+new trades must have clear stop and break-even plan
+```
+
+Profit protection guard:
+
+```text
+protected_daily_profit = current_daily_target_pct * equity
+max_giveback_after_target = 50% of protected_daily_profit
+```
+
+Example Level 1:
+
+```text
+target = +0.25%
+max giveback after target = 0.125% equity
+If daily PnL falls from +0.25% to +0.125%, stop new expansion trades.
+```
+
+### 34.4 PROFIT_PROTECTION_MODE
+
+Purpose:
+
+```text
+Protect an unusually good day.
+```
+
+Trigger:
+
+```text
+daily_pnl_pct >= strong_day_threshold
+```
+
+Behavior:
+
+```text
+no new trades unless score >= 95
+prefer managing existing winners
+trail stops
+lock profit after TP2
+avoid DCA unless it is a very high-confidence add to a winning position
+```
+
+Risk:
+
+```text
+new risk = 25%-50% normal risk
+no new correlated positions unless exceptional
+```
+
+### 34.5 Intraday Mode Journal
+
+Every signal/order must record mode:
+
+```text
+intraday_mode
+current_daily_pnl_pct
+current_daily_target_pct
+target_already_hit: true/false
+risk_multiplier_from_mode
+mode_reason
+```
+
+Daily review must report:
+
+```text
+profit before target
+trades used to reach target
+trades after target
+PnL from expansion mode
+giveback after target
+whether expansion mode improved or hurt the day
+```
+
+### 34.6 Mode Learning
+
+If expansion mode repeatedly gives back profit:
+
+```text
+reduce expansion risk
+raise expansion score threshold
+prefer only primary symbols after target
+or disable expansion mode until strategy improves
+```
+
+If expansion mode adds consistent profit without large giveback:
+
+```text
+keep mode active
+consider slightly increasing target level only after 14-day validation passes
+```
+
+Hard rule:
+
+```text
+Do not let higher-risk mode threaten the level validation day. Once target is reached, the system should preserve enough profit that the day still counts as target-hit unless an open protected winner has strong positive expectancy.
+```
