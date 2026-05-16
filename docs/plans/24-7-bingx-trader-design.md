@@ -979,3 +979,498 @@ Universe scoring policy:
 5. Secondary symbols need either a higher score or clearly better limit entry to beat primary symbols.
 6. Metals (XAUT, XAG/SILVER) are treated as defensive/stability candidates, not high-beta crypto candidates.
 ```
+
+## 30. Capital Management, SL, TP, And Break-Even Rules
+
+User preference:
+
+```text
+When TP1 is reached, move SL to 0% / break-even so the trade cannot become a loss anymore.
+```
+
+This becomes a core rule.
+
+### 30.1 Capital Management Goals
+
+Capital management must balance:
+
+- Confidence to trade.
+- Enough risk to grow equity.
+- No single trade can damage account materially.
+- DCA/adds are allowed only inside total risk budget.
+- After TP1, protect principal by moving stop to break-even.
+
+Key principle:
+
+```text
+Risk is calculated from stop distance, not from leverage alone.
+```
+
+### 30.2 Account Budget Inputs
+
+Every scan reads current BingX balance/equity.
+
+Variables:
+
+```text
+equity
+available_margin
+used_margin
+open_position_risk
+realized_pnl_today
+unrealized_pnl
+max_daily_loss
+max_total_open_risk
+```
+
+Risk budget updates dynamically:
+
+```text
+daily_loss_remaining = max_daily_loss - max(0, -realized_pnl_today)
+open_risk_remaining = max_total_open_risk - open_position_risk
+trade_risk_cap = min(base_trade_risk, daily_loss_remaining, open_risk_remaining)
+```
+
+If any risk budget is <= 0:
+
+```text
+No new entries.
+Only manage exits/protection.
+```
+
+### 30.3 Default Risk Parameters
+
+Initial stable-first mode:
+
+```text
+base_risk_per_trade = 0.25% equity
+max_risk_per_trade = 0.50% equity for score >= 92 only
+max_total_open_risk = 3.00% equity
+max_daily_loss = 1.50% equity
+max_open_positions = 5
+max_positions_per_direction = 4
+max_correlated_positions = 3
+max_leverage = 3x initially
+```
+
+Example with VST equity 228,963.2954:
+
+```text
+base_risk_per_trade = 572.41 VST
+max_risk_per_trade = 1,144.82 VST
+max_total_open_risk = 6,868.90 VST
+max_daily_loss = 3,434.45 VST
+```
+
+These numbers move with equity.
+
+### 30.4 Score-Based Risk Multiplier
+
+Use score to size conviction.
+
+```text
+75-79: 0.25x base risk
+80-84: 0.50x base risk
+85-89: 0.75x base risk
+90-94: 1.00x base risk
+95-100: up to 1.25x base risk, capped by max_risk_per_trade
+```
+
+Formula:
+
+```text
+planned_risk = equity * base_risk_per_trade_pct * score_multiplier
+planned_risk = min(planned_risk, max_risk_per_trade, daily_loss_remaining, open_risk_remaining)
+```
+
+If `planned_risk` is too small for exchange min order size:
+
+```text
+Skip trade or wait for tighter stop.
+```
+
+### 30.5 Position Size Formula
+
+For USDT-margined futures:
+
+```text
+risk_per_unit = abs(entry_price - stop_price)
+quantity = planned_risk / risk_per_unit
+notional = quantity * entry_price
+initial_margin = notional / leverage
+```
+
+Caps:
+
+```text
+initial_margin <= available_margin * max_margin_usage_per_trade
+notional <= equity * max_notional_multiple_per_trade
+quantity <= depth_safe_quantity
+leverage <= max_leverage
+```
+
+Initial caps:
+
+```text
+max_margin_usage_per_trade = 15% available_margin
+max_notional_multiple_per_trade = 1.0x equity for stable primary symbols
+max_notional_multiple_per_trade = 0.5x equity for secondary symbols
+```
+
+### 30.6 Stop Loss Placement
+
+SL must be technically valid, not arbitrary.
+
+Long SL candidates:
+
+```text
+below 15m swing low
+below pullback support zone
+below 1h structure if wider setup
+ATR-based stop under entry
+```
+
+Short SL candidates:
+
+```text
+above 15m swing high
+above pullback resistance zone
+above 1h structure if wider setup
+ATR-based stop above entry
+```
+
+SL distance bands:
+
+```text
+too tight: likely noise stop
+ideal: outside invalidation + within risk budget
+too wide: size becomes too small or RR becomes bad
+```
+
+Hard rules:
+
+```text
+No entry without SL plan.
+No filled entry without confirmed stop order.
+Do not move SL farther away after entry except to correct an execution error.
+Do not cancel SL unless position is closed or replacement SL is already placed.
+```
+
+### 30.7 Take Profit Structure
+
+Default TP ladder:
+
+```text
+TP1 = 1R
+TP2 = 2R
+TP3 = 3R or trailing continuation
+```
+
+Where:
+
+```text
+R = abs(entry_price - initial_stop_price)
+```
+
+Long:
+
+```text
+TP1 = entry + 1R
+TP2 = entry + 2R
+TP3 = entry + 3R
+```
+
+Short:
+
+```text
+TP1 = entry - 1R
+TP2 = entry - 2R
+TP3 = entry - 3R
+```
+
+Default partial take-profit allocation:
+
+```text
+TP1: close 40% position
+TP2: close 40% position
+TP3/trailing: close remaining 20%
+```
+
+Alternative conservative mode:
+
+```text
+TP1: close 50%
+TP2: close 30%
+TP3/trailing: close 20%
+```
+
+Stable-first recommendation:
+
+```text
+Use 40/40/20 for strong scores >= 85.
+Use 50/30/20 for scores 75-84.
+```
+
+### 30.8 Break-Even Rule After TP1
+
+After TP1 is filled:
+
+```text
+Move SL to break-even immediately.
+```
+
+Break-even price should include fees when possible.
+
+Approx long break-even:
+
+```text
+break_even = average_entry_price * (1 + fee_buffer_pct)
+```
+
+Approx short break-even:
+
+```text
+break_even = average_entry_price * (1 - fee_buffer_pct)
+```
+
+Initial fee buffer:
+
+```text
+fee_buffer_pct = 0.05% to 0.10%
+```
+
+If exact fee calculation is available:
+
+```text
+break_even = price where net PnL after fees >= 0
+```
+
+Break-even placement rule:
+
+```text
+After TP1 fill, cancel old SL and place new SL at break-even, or use exchange-supported modify order if safe.
+Confirm new SL exists before considering trade protected.
+```
+
+If modifying SL fails:
+
+```text
+1. Retry once.
+2. Query open orders and position.
+3. If still no protective SL, notify user critical.
+4. Optionally close remaining position if unmanaged risk persists.
+```
+
+### 30.9 Break-Even With DCA/Adds
+
+When position has multiple entries:
+
+```text
+average_entry_price = weighted average fill price
+```
+
+After TP1 of combined position:
+
+```text
+Move SL to average_entry_price plus/minus fee buffer.
+```
+
+For long:
+
+```text
+new_SL >= weighted_average_entry + fee_buffer
+```
+
+For short:
+
+```text
+new_SL <= weighted_average_entry - fee_buffer
+```
+
+DCA/add must not delay protection rule:
+
+```text
+If TP1 already happened, any new add must create a new combined protection plan immediately.
+Do not add if it would make break-even protection impossible or too risky.
+```
+
+### 30.10 DCA Risk Accounting
+
+DCA/adds share one position risk envelope.
+
+Per-symbol max risk:
+
+```text
+max_symbol_risk = 1.0% equity
+```
+
+Initial entry:
+
+```text
+uses 40-70% of max_symbol_risk depending on score
+```
+
+Add entries:
+
+```text
+Add 1 can use remaining planned risk if score >= 82
+Add 2 can use remaining planned risk if score >= 88
+Add 3 only if score >= 92 and total risk remains valid
+```
+
+Total risk after add:
+
+```text
+total_position_risk = abs(weighted_average_entry - combined_stop) * total_quantity
+```
+
+Rule:
+
+```text
+total_position_risk <= max_symbol_risk
+```
+
+If stop stays same and add increases risk too much:
+
+```text
+reduce add size or skip add.
+```
+
+### 30.11 Profit Locking After TP2
+
+After TP2:
+
+```text
+Move SL from break-even to profit-lock level.
+```
+
+Profit-lock examples:
+
+```text
+Long: SL = entry + 0.5R or below latest 15m higher low
+Short: SL = entry - 0.5R or above latest 15m lower high
+```
+
+Choose tighter of:
+
+```text
+technical trailing stop
+minimum profit lock
+```
+
+But avoid too tight if remaining 20% is intended to run.
+
+### 30.12 Full Exit Conditions
+
+Close all remaining position if:
+
+```text
+initial SL hit
+break-even SL hit after TP1
+profit-lock SL hit after TP2
+TradingAgents flips to AVOID with high confidence
+market regime flips hard
+liquidation distance becomes unsafe
+API/order state cannot be reconciled
+max daily loss hit
+```
+
+### 30.13 Capital Allocation Across Multiple Pairs
+
+If several pairs score high:
+
+```text
+rank by candidate_score
+adjust by correlation
+allocate risk to top candidates until open_risk_remaining used
+prefer primary symbols when score difference <= 3 points
+```
+
+Example:
+
+```text
+BTC score 86, ETH score 88, XAUT score 84
+ETH gets first allocation
+BTC gets second
+XAUT gets third if correlation/risk budget allows
+```
+
+Correlation rule:
+
+```text
+BTC, ETH, SOL, BNB, most altcoins are crypto-beta correlated.
+XAUT and SILVER can diversify.
+Do not treat five crypto longs as five independent risks.
+```
+
+### 30.14 Daily Stop And Cooldown
+
+Daily stop:
+
+```text
+If realized loss <= -1.5% equity: no new trades until next day.
+```
+
+Soft warning:
+
+```text
+At -1.0% equity: reduce new risk by 50%.
+```
+
+Consecutive loss rule:
+
+```text
+2 full-risk losses in a row: pause new entries for 2 hours.
+3 losses in a row: pause until daily review.
+```
+
+Exception:
+
+```text
+Can still manage open positions and protective exits.
+```
+
+### 30.15 Example Trade
+
+Assume:
+
+```text
+equity = 228,963 VST
+score = 88
+base risk = 0.25%
+score multiplier = 0.75
+planned risk = 228,963 * 0.0025 * 0.75 = 429.31 VST
+entry = 80,000
+SL = 79,500
+R = 500
+quantity = 429.31 / 500 = 0.85862 BTC-equivalent contract quantity
+```
+
+Targets:
+
+```text
+TP1 = 80,500, close 40%
+TP2 = 81,000, close 40%
+TP3 = 81,500 or trailing, close 20%
+```
+
+After TP1:
+
+```text
+Move SL to entry + fee buffer.
+If fee buffer = 0.05%, break-even SL ~= 80,040 for long.
+Remaining position cannot lose net money if SL fills normally.
+```
+
+## 31. Capital Management Open Questions
+
+Need user confirmation later:
+
+```text
+Do you prefer 40/40/20 or 50/30/20 TP split?
+Should break-even include fee buffer always?
+Max acceptable daily loss: 1.0%, 1.5%, or 2.0%?
+Max leverage initial: 2x or 3x?
+Should XAUT/SILVER have separate lower leverage cap?
+Should TP1 always be 1R, or dynamic at nearby liquidity zone?
+```
