@@ -4861,3 +4861,464 @@ Order monitor must run frequently enough to detect fills and protect positions.
 Use REST polling at least every 60s.
 For live trading, prefer WebSocket/user stream plus REST fallback.
 ```
+
+## 54. Capital, Margin, And Leverage Policy
+
+Last captured: 2026-05-17.
+
+Current BingX VST account snapshot at capture time:
+
+```text
+Asset: VST
+Equity: 228,963.2954 VST
+Available margin: 228,963.2954 VST
+Used margin: 0
+Open positions: 0
+Open orders: 0
+```
+
+Private BingX note:
+
+```text
+Signed requests must sign params in insertion order. Do not sort params before signing.
+Sorting with recvWindow caused BingX code=100001 signature mismatch.
+```
+
+### 54.1 Terms
+
+```text
+Equity = total account value.
+Margin allocation = percent of equity used as margin for one order.
+Margin used = actual VST locked by the exchange.
+Leverage = multiplier applied to margin.
+Position notional = full order size after leverage.
+Quantity = coin/contract amount.
+Risk per trade = percent of equity lost if stop loss is hit.
+Stop distance = distance from entry to stop loss.
+Max loss = equity * risk_pct.
+```
+
+Example:
+
+```text
+Equity: 228,963 VST
+Margin allocation: 10%
+Margin used: 22,896 VST
+Leverage: 5x
+Position notional: 114,481 VST
+```
+
+### 54.2 Risk-First Sizing Formula
+
+Never choose leverage randomly. Compute size from risk and stop distance first.
+
+```text
+max_loss = equity * risk_pct
+position_notional = max_loss / stop_distance_pct
+margin_used = position_notional / leverage
+margin_allocation_pct = margin_used / equity
+```
+
+Leverage can be derived from a margin cap:
+
+```text
+target_margin_used = equity * target_margin_allocation_pct
+target_leverage = position_notional / target_margin_used
+```
+
+Then clamp by symbol class and market quality:
+
+```text
+BTC/ETH: 3x-6x
+SOL/BNB/XRP/LINK: 2x-5x
+Medium alts: 1x-3x
+Gold/Silver: 1x-3x
+
+Reduce leverage when spread is wide, depth is weak, volatility is high, or TradingAgents flags risk.
+Increase only when final_entry_score >= threshold, entry_score is high, spread/depth are clean, and stop distance is tight but valid.
+```
+
+TradingAgents should advise risk mode and caps, not pick leverage by intuition:
+
+```text
+risk_mode: SAFE | NORMAL | AGGRESSIVE
+confidence: 0-100
+volatility_risk: LOW | MEDIUM | HIGH
+liquidity_risk: LOW | MEDIUM | HIGH
+max_risk_pct_equity
+max_margin_allocation_pct
+leverage_cap
+```
+
+The execution layer computes leverage from the formula and enforces caps.
+
+### 54.3 Level 1 Daily Target Allocation
+
+Level 1 target:
+
+```text
+daily_profit_target_pct = 0.25% equity
+```
+
+For equity `228,963.2954 VST`:
+
+```text
+daily target = 572.41 VST
+```
+
+When joining up to 5 pairs/metal positions at the same time:
+
+```text
+total_active_margin_cap = 50% equity
+reserve_margin_floor = 50% equity
+max_active_positions = 5
+base_margin_allocation_per_position = 10% equity
+```
+
+So at the captured equity:
+
+```text
+max margin per position ~= 22,896 VST
+max active margin all positions ~= 114,481 VST
+reserve kept aside ~= 114,481 VST
+```
+
+### 54.4 Risk Per Trade By Daily State
+
+Before daily target is reached, use safe mode:
+
+```text
+risk_per_trade = 0.12%-0.15% equity
+max_total_open_risk with 5 positions = 0.60%-0.75% equity
+```
+
+After the 0.25% daily target is secured, risk may increase only for clean setups:
+
+```text
+risk_per_trade = 0.18%-0.25% equity
+max_total_open_risk with 5 positions = 0.90%-1.25% equity
+```
+
+Do not use full 10% margin just because margin is available. Margin allocation is a cap. Risk-first sizing decides actual notional.
+
+### 54.5 ETH Example From 2026-05-17
+
+TradingAgents deep scan at capture time:
+
+```text
+ETH-USDT SHORT
+Entry: 2181.3150
+SL: 2187.7123
+Stop distance: ~0.293%
+Best entry score: 93.07
+Final score: 80.12
+Action: WATCH
+```
+
+If SAFE risk is `0.15% equity`:
+
+```text
+max_loss = 228,963 * 0.15% = 343.44 VST
+position_notional = 343.44 / 0.293% ~= 117,215 VST
+leverage = 5x
+margin_used ~= 23,443 VST
+margin_allocation ~= 10.24% equity
+```
+
+This fits the 5-position Level 1 policy, but the setup remains `WATCH` until final score reaches the execution threshold and no blocker exists.
+
+## 55. BingX Limit Entry With Attached TP/SL
+
+Last captured: 2026-05-17.
+
+The BingX app can set TP/SL before a limit entry is filled. The Swap V2 API supports the same behavior by passing `stopLoss` and `takeProfit` JSON strings in the original entry order payload.
+
+### 55.1 Preferred Limit Entry Flow
+
+For VST/demo limit entries:
+
+```text
+1. Reconcile current positions and open orders.
+2. Set leverage before placing the order. Set both LONG and SHORT sides in hedge mode to avoid stale leverage surprises.
+3. Place LIMIT entry with attached stopLoss and takeProfit JSON strings.
+4. Reconcile open order and verify takeProfit/stopLoss fields are attached.
+5. Notify OpenClaw.
+6. Monitor fills. If an order fills, verify protection exists immediately.
+```
+
+Do not place a naked limit entry when the API supports attached protection.
+
+### 55.2 Payload Shape
+
+Example LONG limit entry:
+
+```json
+{
+  "symbol": "SOL-USDT",
+  "side": "BUY",
+  "positionSide": "LONG",
+  "type": "LIMIT",
+  "quantity": "913.00",
+  "price": "86.6203",
+  "timeInForce": "GTC",
+  "clientOrderId": "tbls-...",
+  "stopLoss": "{\"type\":\"STOP_MARKET\",\"stopPrice\":86.31952904,\"workingType\":\"MARK_PRICE\"}",
+  "takeProfit": "{\"type\":\"TAKE_PROFIT_MARKET\",\"stopPrice\":87.52300217,\"workingType\":\"MARK_PRICE\"}"
+}
+```
+
+Example SHORT limit entry:
+
+```json
+{
+  "symbol": "NEAR-USDT",
+  "side": "SELL",
+  "positionSide": "SHORT",
+  "type": "LIMIT",
+  "quantity": "33626",
+  "price": "1.5000",
+  "timeInForce": "GTC",
+  "clientOrderId": "tbls-...",
+  "stopLoss": "{\"type\":\"STOP_MARKET\",\"stopPrice\":1.50823611,\"workingType\":\"MARK_PRICE\"}",
+  "takeProfit": "{\"type\":\"TAKE_PROFIT_MARKET\",\"stopPrice\":1.47555998,\"workingType\":\"MARK_PRICE\"}"
+}
+```
+
+Use TP highest target when only one attached TP is available:
+
+```text
+takeProfit = TP3 / highest planned target
+stopLoss = planned SL
+```
+
+### 55.3 Signing Rule For Attached JSON
+
+Important BingX quirk:
+
+```text
+When stopLoss/takeProfit JSON strings are present, sign the query string with raw JSON characters preserved.
+Do not percent-encode the JSON before signing.
+Normal urlencode caused BingX code=100001 signature mismatch.
+```
+
+Working signing form:
+
+```python
+query = urlencode(list(payload.items()), safe='{}":,')
+signature = hmac_sha256(secret, query)
+url = base + path + '?' + query + '&signature=' + signature
+```
+
+Regular signed calls without JSON can use the normal insertion-order signing client.
+
+### 55.4 Multi-TP Limitation
+
+The attached entry payload supports one `takeProfit` and one `stopLoss` field.
+
+Policy for now:
+
+```text
+Attach only one TP at TP3/highest target.
+Attach full-position SL.
+If future strategy needs TP1/TP2/TP3 split, place extra reduce-only TP orders after fill and positionId reconciliation, or use an API-supported split mechanism after testing.
+```
+
+### 55.5 Race Condition Lesson
+
+On 2026-05-17, while cancel-replacing four pending limit orders to add attached TP/SL, `NEAR-USDT` filled before replacement. The bot immediately reconciled positions, found `positionId`, and placed reduce-only SL/TP after fill.
+
+Lesson:
+
+```text
+Cancel-replace can race with fills.
+Always reconcile positions and open orders after every cancel batch before placing replacements.
+If a pending entry fills during replacement, stop replacing that symbol and protect the position immediately.
+```
+
+NEAR example:
+
+```text
+NEAR-USDT SHORT filled at 1.5000
+Qty: 33626
+Leverage: 3x
+PositionId: 2055710373492822016
+SL: 1.5082 reduce-only
+TP: 1.4756 reduce-only
+```
+
+### 55.6 Orders Updated On 2026-05-17
+
+Pending limit entries with attached SL/TP:
+
+```text
+DOGE-USDT LONG 3x
+Entry: 0.1093262
+Qty: 529848
+SL attached: 0.10880776
+TP attached: 0.11088152
+OrderId: 2055710680528457728
+
+SOL-USDT LONG 4x
+Entry: 86.6203
+Qty: 913.00
+SL attached: 86.31952904
+TP attached: 87.52300217
+OrderId: 2055710682411700224
+
+BTC-USDT LONG 5x
+Entry: 78108.0
+Qty: 1.406
+SL attached: 77912.7557355
+TP attached: 78693.8359935
+OrderId: 2055710684546600960
+```
+
+## 56. Swing-Based Stop Loss And Risk-First Entry
+
+Last captured: 2026-05-17.
+
+New lesson: ATR-only stops were too mechanical and some entries were too easy to fill. Stops should be based on nearby market structure first, then position size/leverage should adapt to that risk.
+
+### 56.1 Stop Placement
+
+For each candidate entry:
+
+```text
+LONG:
+  stop_loss = recent swing low - buffer
+
+SHORT:
+  stop_loss = recent swing high + buffer
+```
+
+Use 15m swing structure for default entries:
+
+```text
+swing_lookback = last 48 x 15m candles
+buffer = clamp(ATR_15m * 0.35, 0.06%, 0.45%)
+```
+
+Fallback only when swing structure is invalid:
+
+```text
+fallback_stop_pct = clamp(ATR_15m * 1.6, 0.35%, 2.2%)
+```
+
+### 56.2 Entry Selection
+
+Do not optimize for easiest fill. Prefer entries that give enough distance from current price and make the swing-based invalidation clear.
+
+Preferred entry is near the old high/low itself:
+
+```text
+LONG:
+  find recent swing low
+  choose limit entry close to that swing low, slightly above it if needed for fill probability
+  place SL below swing low + buffer
+
+SHORT:
+  find recent swing high
+  choose limit entry close to that swing high, slightly below it if needed for fill probability
+  place SL above swing high + buffer
+```
+
+This maximizes potential reward and minimizes risk distance, while still keeping a realistic chance to fill.
+
+Entry candidate scoring now weighs:
+
+```text
+price_quality          30%
+fill_probability       16%
+risk_reward            18%
+orderbook_support      15%
+risk_distance_score    13%
+volatility_fit          8%
+```
+
+The price quality score now measures distance from the swing anchor, not just distance from current price. Easiest-fill entries away from the old high/low should lose score.
+
+Risk distance score prefers stops that are neither too tight nor too wide:
+
+```text
+ideal_stop_pct ~= max(ATR_15m * 1.8, 0.45%)
+stop_pct < 0.20% => blocker: stop_too_tight
+stop_pct > 3.20% => blocker: stop_too_wide
+```
+
+### 56.3 Position Size And Leverage
+
+After entry and swing stop are chosen:
+
+```text
+stop_distance_pct = abs(entry - stop_loss) / entry
+max_loss = equity * risk_pct
+position_notional = max_loss / stop_distance_pct
+leverage = position_notional / target_margin
+```
+
+This means wider, safer stops automatically reduce size or require adjusted leverage. The bot should not keep the same quantity when SL distance changes.
+
+Core rule:
+
+```text
+Move SL to the market-structure invalidation point.
+Then resize the trade so max loss remains acceptable.
+Do not keep a tight SL just to allow a larger position.
+```
+
+### 56.4 Current Example After Change
+
+ETH scan after swing-stop change:
+
+```text
+ETH-USDT SHORT
+Entry: 2178.8913
+SL: 2189.1697
+Stop basis: swing_high
+Stop distance: 0.4717%
+Entry score: 93.87
+Fill probability: 77.92%
+```
+
+Compared to prior entries, this is less eager to fill but has a clearer invalidation beyond swing high.
+
+
+## 57. Swing Trap Limit Exception
+
+Last captured: 2026-05-17.
+
+User corrected behavior: do not become timid just because the current market is not immediately perfect. The bot should actively search top 20 symbols, find entries near old swing high/low, and place passive limit traps waiting for price to reach the high-quality zone.
+
+Distinction:
+
+```text
+final_entry_score = current full-market readiness
+best_entry_score = quality of the planned limit trap
+```
+
+SAFE mode may place a pending limit order even when `final_entry_score < 82` if the limit trap itself is high quality:
+
+```text
+best_entry_score >= 90
+anchor_distance_pct <= 0.20
+fill_probability_pct >= 55
+no blockers
+SL outside swing + buffer
+risk/leverage within capital policy
+```
+
+Do not use this as permission to market chase. The entry must be a passive limit near swing:
+
+```text
+SHORT: entry near old swing high, SL above swing high + buffer
+LONG: entry near old swing low, SL below swing low + buffer
+```
+
+If moving entry closer to the swing improves reward/risk while fill probability remains acceptable, prefer the closer swing entry. If fill probability falls below threshold or risk becomes invalid, reject or keep watch.
+
+Implemented in:
+
+```text
+trading_bot/scoring/engine.py
+trading_bot/execution/auto_entry.py
+```

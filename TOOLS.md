@@ -64,3 +64,14 @@ Severity guidance:
 - `critical`: live-trading risk, unexpected real order/position, destructive failure, credential exposure risk.
 
 Preferred helper behavior for future bot code: append one compact JSON object per line to `.openclaw/outbox/events.jsonl`, creating parent directory when needed.
+
+## Project Skills
+
+Trading project skills live inside this workspace under `skills/`. Do not store trading skills outside `/Users/vudn/Documents/work/trading`.
+
+Current skills:
+
+- `skills/position_health_monitor/SKILL.md` - monitor filled BingX positions, compute health score, detect TP/SL events, move SL to break-even, and notify OpenClaw.
+- `skills/trade_pair_scoring/SKILL.md` - score trade pairs, rank candidates, find swing-based limit entries, set structure SL, and compute risk/leverage inputs.
+
+- `skills/leverage_risk_sizing/SKILL.md` — leverage from swing SL risk, margin allocation, position notional, and BingX set-leverage order flow.

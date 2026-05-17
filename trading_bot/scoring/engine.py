@@ -72,6 +72,105 @@ def depth_notional(depth: dict, side: str, levels: int = 5) -> float:
         total += price * qty
     return total
 
+def _swing_levels(rows: list[dict[str, float]], lookback: int = 48) -> tuple[float, float]:
+    sample = rows[-lookback:] if len(rows) >= lookback else rows
+    if not sample:
+        return 0.0, 0.0
+    return min(row["low"] for row in sample), max(row["high"] for row in sample)
+
+def _stop_from_swing(entry: float, side: str, rows: list[dict[str, float]], atr: float) -> tuple[float, float, str]:
+    swing_low, swing_high = _swing_levels(rows)
+    buffer_pct = max(min(atr * 0.35, 0.45), 0.06)
+    if side == "LONG":
+        swing_stop = swing_low * (1 - buffer_pct / 100) if swing_low else entry * (1 - max(atr, 0.25) / 100)
+        fallback_stop = entry * (1 - max(min(atr * 1.6, 2.2), 0.35) / 100)
+        stop = min(swing_stop, fallback_stop) if swing_stop < entry else fallback_stop
+        stop_pct = (entry - stop) / entry * 100
+        return stop, stop_pct, "swing_low"
+    swing_stop = swing_high * (1 + buffer_pct / 100) if swing_high else entry * (1 + max(atr, 0.25) / 100)
+    fallback_stop = entry * (1 + max(min(atr * 1.6, 2.2), 0.35) / 100)
+    stop = max(swing_stop, fallback_stop) if swing_stop > entry else fallback_stop
+    stop_pct = (stop - entry) / entry * 100
+    return stop, stop_pct, "swing_high"
+
+def _entry_candidate(
+    current: float,
+    side: str,
+    atr: float,
+    pullback_pct: float,
+    rows: list[dict[str, float]],
+    spread_score: float,
+    depth_score: float,
+    volatility_score: float,
+) -> dict:
+    swing_low, swing_high = _swing_levels(rows)
+    if side == "LONG":
+        entry = current * (1 - pullback_pct / 100)
+        stop, stop_pct, stop_basis = _stop_from_swing(entry, side, rows, atr)
+        r = entry - stop
+        tps = [entry + r, entry + 2 * r, entry + 3 * r]
+        anchor = swing_low or entry
+        anchor_distance_pct = abs(entry - anchor) / entry * 100 if entry else 99
+    else:
+        entry = current * (1 + pullback_pct / 100)
+        stop, stop_pct, stop_basis = _stop_from_swing(entry, side, rows, atr)
+        r = stop - entry
+        tps = [entry - r, entry - 2 * r, entry - 3 * r]
+        anchor = swing_high or entry
+        anchor_distance_pct = abs(entry - anchor) / entry * 100 if entry else 99
+
+    rr_to_tp2 = abs(tps[1] - entry) / abs(entry - stop) if entry != stop else 0
+    fill_probability = max(10, min(92, 84 - pullback_pct * 34 + atr * 6))
+    ideal_anchor_distance = max(min(atr * 0.45, 0.55), 0.08)
+    price_quality = max(0, min(100, 100 - abs(anchor_distance_pct - ideal_anchor_distance) * 85))
+    rr_score = min(100, rr_to_tp2 / 2 * 100)
+    orderbook_score = 0.65 * depth_score + 0.35 * spread_score
+    risk_distance_score = max(0, min(100, 100 - abs(stop_pct - max(atr * 1.8, 0.45)) * 28))
+    if stop_pct < 0.25:
+        risk_distance_score *= 0.45
+    if stop_pct > 2.8:
+        risk_distance_score *= 0.55
+    entry_score = (
+        0.30 * price_quality
+        + 0.16 * fill_probability
+        + 0.18 * rr_score
+        + 0.15 * orderbook_score
+        + 0.13 * risk_distance_score
+        + 0.08 * volatility_score
+    )
+    return {
+        "entry": entry,
+        "stop_loss": stop,
+        "take_profits": tps,
+        "pullback_pct": pullback_pct,
+        "stop_pct": stop_pct,
+        "rr_to_tp2": rr_to_tp2,
+        "fill_probability_pct": fill_probability,
+        "entry_score": entry_score,
+        "price_quality": price_quality,
+        "risk_distance_score": risk_distance_score,
+        "stop_basis": stop_basis,
+        "swing_anchor": anchor,
+        "anchor_distance_pct": anchor_distance_pct,
+    }
+
+def _best_entry_candidate(current: float, side: str, atr: float, rows: list[dict[str, float]], spread_score: float, depth_score: float, volatility_score: float) -> tuple[dict, list[dict]]:
+    swing_low, swing_high = _swing_levels(rows)
+    if side == "LONG" and swing_low and swing_low < current:
+        base_pullback = (current - swing_low) / current * 100
+    elif side == "SHORT" and swing_high and swing_high > current:
+        base_pullback = (swing_high - current) / current * 100
+    else:
+        base_pullback = max(min(atr * 0.95, 1.4), 0.18)
+    base_pullback = max(min(base_pullback, 2.4), 0.12)
+    multipliers = [0.85, 0.95, 1.0, 1.05, 1.15, 1.3, 1.55]
+    candidates = []
+    for multiplier in multipliers:
+        pullback_pct = max(min(base_pullback * multiplier, 2.2), 0.08)
+        candidates.append(_entry_candidate(current, side, atr, pullback_pct, rows, spread_score, depth_score, volatility_score))
+    candidates.sort(key=lambda item: item["entry_score"], reverse=True)
+    return candidates[0], candidates
+
 
 def score_symbol(symbol: str, ticker: dict, depth: dict, klines_15m: list[dict], config: BotConfig | None = None) -> EntryPlan:
     config = config or BotConfig()
@@ -88,30 +187,21 @@ def score_symbol(symbol: str, ticker: dict, depth: dict, klines_15m: list[dict],
     spread = spread_pct(ticker, current)
     depth_value = depth_notional(depth, side)
 
-    # Conservative limit near a shallow pullback from current price.
-    pullback_pct = max(min(atr * 0.45, 0.8), 0.08)
-    stop_pct = max(min(atr * 1.25, 1.8), 0.25)
-    if side == "LONG":
-        entry = current * (1 - pullback_pct / 100)
-        stop = entry * (1 - stop_pct / 100)
-        r = entry - stop
-        tps = [entry + r, entry + 2 * r, entry + 3 * r]
-    else:
-        entry = current * (1 + pullback_pct / 100)
-        stop = entry * (1 + stop_pct / 100)
-        r = stop - entry
-        tps = [entry - r, entry - 2 * r, entry - 3 * r]
-
-    rr_to_tp2 = abs(tps[1] - entry) / abs(entry - stop) if entry != stop else 0
-
     volatility_score = max(0, min(100, 100 - abs(atr - 0.8) * 45))
     spread_score = max(0, min(100, 100 - spread * 900))
     depth_score = 100 if depth_value > 500_000 else 70 if depth_value > 100_000 else 40 if depth_value > 25_000 else 10
     trend_score = 70 + min(20, abs(fast - slow) / current * 1000) if current else 0
-    fill_probability = max(20, min(95, 80 - pullback_pct * 35 + atr * 10))
+    best, candidates = _best_entry_candidate(current, side, atr, rows, spread_score, depth_score, volatility_score)
+    entry = best["entry"]
+    stop = best["stop_loss"]
+    tps = best["take_profits"]
+    pullback_pct = best["pullback_pct"]
+    stop_pct = best["stop_pct"]
+    rr_to_tp2 = best["rr_to_tp2"]
+    fill_probability = best["fill_probability_pct"]
     rr_score = min(100, rr_to_tp2 / 2 * 100)
 
-    market_setup = 0.35 * trend_score + 0.25 * volatility_score + 0.20 * fill_probability + 0.20 * rr_score
+    market_setup = 0.30 * trend_score + 0.20 * volatility_score + 0.20 * fill_probability + 0.15 * rr_score + 0.15 * best["entry_score"]
     execution_readiness = 0.4 * spread_score + 0.4 * depth_score + 20
     risk_context = 0.7 * volatility_score + 30
     learning_confidence = 50
@@ -127,8 +217,18 @@ def score_symbol(symbol: str, ticker: dict, depth: dict, klines_15m: list[dict],
         blockers.append("too_volatile")
     if rr_to_tp2 < 1.5:
         blockers.append("rr_too_low")
+    if stop_pct < 0.20:
+        blockers.append("stop_too_tight")
+    if stop_pct > 3.2:
+        blockers.append("stop_too_wide")
 
-    action = "PLACE_LIMIT" if final >= config.min_entry_score and not blockers else "WATCH" if final >= 70 else "REJECT"
+    swing_trap_ready = (
+        best["entry_score"] >= config.min_best_entry_score
+        and best["anchor_distance_pct"] <= 0.20
+        and fill_probability >= 55
+        and not blockers
+    )
+    action = "PLACE_LIMIT" if (final >= config.min_entry_score and not blockers) or swing_trap_ready else "WATCH" if final >= 70 else "REJECT"
     return EntryPlan(
         symbol=symbol,
         side=side,
@@ -148,11 +248,33 @@ def score_symbol(symbol: str, ticker: dict, depth: dict, klines_15m: list[dict],
             "spread": round(spread, 4),
             "atr_15m_pct": round(atr, 4),
             "depth_notional": round(depth_value, 2),
+            "best_entry_score": round(best["entry_score"], 2),
+            "best_entry_pullback_pct": round(pullback_pct, 4),
+            "stop_pct": round(stop_pct, 4),
+            "stop_basis": best["stop_basis"],
+            "swing_anchor": round(best["swing_anchor"], 8),
+            "anchor_distance_pct": round(best["anchor_distance_pct"], 4),
+            "risk_distance_score": round(best["risk_distance_score"], 2),
         },
         fill_probability_pct=round(fill_probability, 2),
         rr_to_tp2=round(rr_to_tp2, 2),
         risk_pct_equity=round(config.base_risk_pct * 100, 4),
         blockers=blockers,
         action=action,
-        reason=f"{side} bias from EMA10/EMA30; limit pullback {pullback_pct:.3f}%, stop {stop_pct:.3f}%.",
+        reason=f"{side} bias from EMA10/EMA30; entry near {best['stop_basis']} anchor distance {best['anchor_distance_pct']:.3f}%, stop {stop_pct:.3f}% beyond swing. Swing trap ready={swing_trap_ready}.",
+        entry_candidates=[
+            {
+                "entry": round(item["entry"], 8),
+                "score": round(item["entry_score"], 2),
+                "pullback_pct": round(item["pullback_pct"], 4),
+                "fill_probability_pct": round(item["fill_probability_pct"], 2),
+                "rr_to_tp2": round(item["rr_to_tp2"], 2),
+                "stop_loss": round(item["stop_loss"], 8),
+                "stop_pct": round(item["stop_pct"], 4),
+                "swing_anchor": round(item["swing_anchor"], 8),
+                "anchor_distance_pct": round(item["anchor_distance_pct"], 4),
+                "risk_distance_score": round(item["risk_distance_score"], 2),
+            }
+            for item in candidates[:5]
+        ],
     )

@@ -68,7 +68,6 @@ class Scanner:
                 self.journal.append("scanner_errors", {"symbol": symbol, "error": str(exc), "mode": mode})
             if plan:
                 results.append(plan)
-                self.journal.append("signals", {**asdict(plan), "scan_mode": mode})
         results.sort(key=lambda p: p.final_entry_score, reverse=True)
         if mode in {"deep", "execution_select"}:
             results = self._review_top(results, top_n=5)

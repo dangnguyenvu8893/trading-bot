@@ -21,7 +21,7 @@ class BingXClient:
         self.session = requests.Session()
 
     def _sign(self, params: dict[str, Any]) -> str:
-        query = urlencode(sorted((k, v) for k, v in params.items() if v is not None))
+        query = urlencode([(k, v) for k, v in params.items() if v is not None], safe='{}":,')
         return hmac.new(self.config.secret_key.encode(), query.encode(), hashlib.sha256).hexdigest()
 
     def public_get(self, path: str, params: dict[str, Any] | None = None) -> Any:

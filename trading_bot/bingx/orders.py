@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from trading_bot.bingx.client import BingXClient, BingXError
 from trading_bot.config import BotConfig
 
@@ -17,9 +19,17 @@ class BingXOrders:
         if not self.config.enable_vst_execution:
             raise BingXError("VST execution disabled; set TRADING_BOT_ENABLE_VST_EXECUTION=true")
 
-    def place_limit(self, *, symbol: str, side: str, position_side: str, quantity: str, price: str, client_order_id: str) -> dict:
+    def set_leverage(self, *, symbol: str, side: str, leverage: int) -> dict:
         self._ensure_vst_allowed()
-        return dict(self.client.signed("POST", "/openApi/swap/v2/trade/order", {
+        return dict(self.client.signed("POST", "/openApi/swap/v2/trade/leverage", {
+            "symbol": symbol,
+            "side": side,
+            "leverage": leverage,
+        }) or {})
+
+    def place_limit(self, *, symbol: str, side: str, position_side: str, quantity: str, price: str, client_order_id: str, stop_loss: str | None = None, take_profit: str | None = None) -> dict:
+        self._ensure_vst_allowed()
+        payload = {
             "symbol": symbol,
             "side": side,
             "positionSide": position_side,
@@ -28,7 +38,12 @@ class BingXOrders:
             "price": price,
             "timeInForce": "GTC",
             "clientOrderId": client_order_id,
-        }) or {})
+        }
+        if stop_loss:
+            payload["stopLoss"] = json.dumps({"type": "STOP_MARKET", "stopPrice": float(stop_loss), "price": float(stop_loss), "workingType": "MARK_PRICE"}, separators=(",", ":"))
+        if take_profit:
+            payload["takeProfit"] = json.dumps({"type": "TAKE_PROFIT_MARKET", "stopPrice": float(take_profit), "price": float(take_profit), "workingType": "MARK_PRICE"}, separators=(",", ":"))
+        return dict(self.client.signed("POST", "/openApi/swap/v2/trade/order", payload) or {})
 
     def cancel_order(self, *, symbol: str, order_id: str | None = None, client_order_id: str | None = None) -> dict:
         self._ensure_vst_allowed()
