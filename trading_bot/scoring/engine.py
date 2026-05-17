@@ -78,6 +78,39 @@ def _swing_levels(rows: list[dict[str, float]], lookback: int = 48) -> tuple[flo
         return 0.0, 0.0
     return min(row["low"] for row in sample), max(row["high"] for row in sample)
 
+def _range_location(current: float, rows: list[dict[str, float]]) -> dict[str, float]:
+    swing_low, swing_high = _swing_levels(rows)
+    width = swing_high - swing_low
+    if current <= 0 or width <= 0:
+        return {"range_position_pct": 50.0, "near_low_score": 0.0, "near_high_score": 0.0, "side_location_long": 50.0, "side_location_short": 50.0}
+    position = max(0.0, min(100.0, (current - swing_low) / width * 100.0))
+    near_low = max(0.0, 100.0 - position)
+    near_high = max(0.0, position)
+    long_score = near_low
+    short_score = near_high
+    return {
+        "range_position_pct": position,
+        "near_low_score": near_low,
+        "near_high_score": near_high,
+        "side_location_long": long_score,
+        "side_location_short": short_score,
+    }
+
+def _choose_side(current: float, fast: float, slow: float, rows: list[dict[str, float]]) -> tuple[str, dict[str, float]]:
+    location = _range_location(current, rows)
+    trend_long = 100.0 if fast >= slow else 35.0
+    trend_short = 100.0 if fast < slow else 35.0
+    long_total = 0.72 * location["side_location_long"] + 0.28 * trend_long
+    short_total = 0.72 * location["side_location_short"] + 0.28 * trend_short
+    side = "LONG" if long_total >= short_total else "SHORT"
+    location.update({
+        "trend_long_score": trend_long,
+        "trend_short_score": trend_short,
+        "side_score_long": long_total,
+        "side_score_short": short_total,
+    })
+    return side, location
+
 def _stop_from_swing(entry: float, side: str, rows: list[dict[str, float]], atr: float) -> tuple[float, float, str]:
     swing_low, swing_high = _swing_levels(rows)
     buffer_pct = max(min(atr * 0.35, 0.45), 0.06)
@@ -182,7 +215,7 @@ def score_symbol(symbol: str, ticker: dict, depth: dict, klines_15m: list[dict],
     current = _num(ticker.get("lastPrice") or ticker.get("price") or closes[-1], closes[-1])
     fast = ema(closes[-30:], 10)
     slow = ema(closes[-60:] if len(closes) >= 60 else closes, 30)
-    side = "LONG" if fast >= slow else "SHORT"
+    side, location = _choose_side(current, fast, slow, rows)
     atr = atr_pct(rows, 14)
     spread = spread_pct(ticker, current)
     depth_value = depth_notional(depth, side)
@@ -191,6 +224,7 @@ def score_symbol(symbol: str, ticker: dict, depth: dict, klines_15m: list[dict],
     spread_score = max(0, min(100, 100 - spread * 900))
     depth_score = 100 if depth_value > 500_000 else 70 if depth_value > 100_000 else 40 if depth_value > 25_000 else 10
     trend_score = 70 + min(20, abs(fast - slow) / current * 1000) if current else 0
+    location_score = location["side_location_long"] if side == "LONG" else location["side_location_short"]
     best, candidates = _best_entry_candidate(current, side, atr, rows, spread_score, depth_score, volatility_score)
     entry = best["entry"]
     stop = best["stop_loss"]
@@ -201,7 +235,7 @@ def score_symbol(symbol: str, ticker: dict, depth: dict, klines_15m: list[dict],
     fill_probability = best["fill_probability_pct"]
     rr_score = min(100, rr_to_tp2 / 2 * 100)
 
-    market_setup = 0.30 * trend_score + 0.20 * volatility_score + 0.20 * fill_probability + 0.15 * rr_score + 0.15 * best["entry_score"]
+    market_setup = 0.18 * trend_score + 0.28 * location_score + 0.16 * volatility_score + 0.16 * fill_probability + 0.12 * rr_score + 0.10 * best["entry_score"]
     execution_readiness = 0.4 * spread_score + 0.4 * depth_score + 20
     risk_context = 0.7 * volatility_score + 30
     learning_confidence = 50
@@ -255,13 +289,19 @@ def score_symbol(symbol: str, ticker: dict, depth: dict, klines_15m: list[dict],
             "swing_anchor": round(best["swing_anchor"], 8),
             "anchor_distance_pct": round(best["anchor_distance_pct"], 4),
             "risk_distance_score": round(best["risk_distance_score"], 2),
+            "range_position_pct": round(location["range_position_pct"], 2),
+            "near_low_score": round(location["near_low_score"], 2),
+            "near_high_score": round(location["near_high_score"], 2),
+            "side_score_long": round(location["side_score_long"], 2),
+            "side_score_short": round(location["side_score_short"], 2),
+            "location_score": round(location_score, 2),
         },
         fill_probability_pct=round(fill_probability, 2),
         rr_to_tp2=round(rr_to_tp2, 2),
         risk_pct_equity=round(config.base_risk_pct * 100, 4),
         blockers=blockers,
         action=action,
-        reason=f"{side} bias from EMA10/EMA30; entry near {best['stop_basis']} anchor distance {best['anchor_distance_pct']:.3f}%, stop {stop_pct:.3f}% beyond swing. Swing trap ready={swing_trap_ready}.",
+        reason=f"{side} bias from range location + EMA10/EMA30; range position {location['range_position_pct']:.1f}% (near low favors LONG, near high favors SHORT); entry near {best['stop_basis']} anchor distance {best['anchor_distance_pct']:.3f}%, stop {stop_pct:.3f}% beyond swing. Swing trap ready={swing_trap_ready}.",
         entry_candidates=[
             {
                 "entry": round(item["entry"], 8),

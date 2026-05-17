@@ -290,3 +290,55 @@ active margin remains <= 50% cap
 Do not cancel multiple orders in one hourly run unless user explicitly asks. Prefer one clean replacement per hour.
 
 Current weaker slot to watch first: AVAX-USDT SHORT, because it was placed with relaxed `best_entry_score >= 87` rule to fill 5 slots.
+
+
+## Range Location Side Bias
+
+Side selection must consider where current price sits inside the recent swing range.
+
+```text
+range_position_pct = (current - swing_low) / (swing_high - swing_low) * 100
+near_low_score = 100 - range_position_pct
+near_high_score = range_position_pct
+```
+
+Rule:
+
+```text
+near swing low / lower range => LONG score higher
+near swing high / upper range => SHORT score higher
+mid-range => require stronger confluence; avoid assuming trend alone is enough
+```
+
+`score_groups` should include:
+
+```text
+range_position_pct
+near_low_score
+near_high_score
+side_score_long
+side_score_short
+location_score
+```
+
+This prevents a far, low-fill LONG from staying attractive only because EMA trend is up. If price is already near the range high, a SHORT swing-trap candidate should usually outrank a deep LONG that may not fill.
+
+## Pending Fill Efficiency
+
+Pending orders are not equal to fresh candidates. A pending order that is beautiful but too far from current price ties up a slot.
+
+Rebalance should reduce the score of pending limits by distance to fill:
+
+```text
+LONG distance_to_fill_pct = (current - entry) / current * 100
+SHORT distance_to_fill_pct = (entry - current) / current * 100
+```
+
+Penalty:
+
+```text
+if distance_to_fill_pct > 0.50: subtract progressively
+if distance_to_fill_pct > 0.80: subtract more aggressively
+```
+
+Meaning: if ETH LONG is far below current price, it can be replaced by a better near-swing candidate, especially if current price is closer to a swing high where SHORT has better location score.

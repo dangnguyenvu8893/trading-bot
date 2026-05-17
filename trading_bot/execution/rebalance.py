@@ -42,24 +42,77 @@ class LimitRebalancer:
         execution = _num(plan.score_groups.get("execution_readiness"))
         return round(0.46 * best + 0.20 * risk + 0.16 * fill + 0.10 * anchor_score + 0.08 * execution, 2)
 
+
+    def _pending_adjusted_score(self, order: dict, base_score: float) -> float:
+        symbol = str(order.get("symbol", "")).upper()
+        side = str(order.get("positionSide", "")).upper()
+        entry = _num(order.get("price"))
+        try:
+            from trading_bot.bingx.market import BingXMarket
+            ticker = BingXMarket().ticker(symbol)
+            current = _num(ticker.get("lastPrice") or ticker.get("price"))
+        except Exception:
+            current = 0.0
+        if entry <= 0 or current <= 0:
+            return base_score
+        if side == "LONG":
+            distance = max(0.0, (current - entry) / current * 100.0)
+        else:
+            distance = max(0.0, (entry - current) / current * 100.0)
+        penalty = 0.0
+        if distance > 0.25:
+            penalty += (distance - 0.25) * 12.0
+        if distance > 0.50:
+            penalty += (distance - 0.50) * 24.0
+        if distance > 0.80:
+            penalty += (distance - 0.80) * 35.0
+        adjusted = max(0.0, round(base_score - penalty, 2))
+        order["distance_to_fill_pct"] = round(distance, 4)
+        order["pending_adjusted_score"] = adjusted
+        return adjusted
+
     def _order_score(self, order: dict) -> float:
         symbol = str(order.get("symbol", "")).upper()
-        # Journal stores full plan for bot-created orders; use latest matching plan score.
-        path = self.config.journal_dir / "execution_events.jsonl"
-        best = 0.0
-        if path.exists():
-            for line in path.read_text().splitlines():
-                if symbol not in line:
-                    continue
-                try:
-                    import json
-                    event = json.loads(line)
-                except Exception:
-                    continue
-                plan = event.get("plan") or {}
-                if plan.get("symbol") == symbol:
-                    best = max(best, _num((plan.get("score_groups") or {}).get("best_entry_score")))
-        return best
+        order_side = str(order.get("positionSide", "")).upper()
+        try:
+            from trading_bot.bingx.market import BingXMarket
+            from trading_bot.scoring.engine import score_symbol
+            market = BingXMarket()
+            plan = score_symbol(symbol, market.ticker(symbol), market.depth(symbol, limit=20), market.klines(symbol, interval="15m", limit=120), self.config)
+            best = _num(plan.score_groups.get("best_entry_score"))
+            if plan.side != order_side:
+                # Current range/trend now favors the opposite side; old pending score is stale.
+                best -= 16.0
+            location = _num(plan.score_groups.get("location_score"))
+            range_position = _num(plan.score_groups.get("range_position_pct"), 50.0)
+            if location < 55:
+                best -= (55 - location) * 0.55
+            if order_side == "LONG" and range_position > 50:
+                best -= (range_position - 50) * 0.90
+            if order_side == "LONG" and range_position > 65:
+                best -= (range_position - 65) * 1.25
+            if order_side == "SHORT" and range_position < 50:
+                best -= (50 - range_position) * 0.90
+            if order_side == "SHORT" and range_position < 35:
+                best -= (35 - range_position) * 1.25
+            return max(0.0, round(best, 2))
+        except Exception:
+            # Fallback to journal only if live scoring fails.
+            path = self.config.journal_dir / "execution_events.jsonl"
+            best = 0.0
+            if path.exists():
+                for line in path.read_text().splitlines():
+                    if symbol not in line:
+                        continue
+                    try:
+                        import json
+                        event = json.loads(line)
+                    except Exception:
+                        continue
+                    plan = event.get("plan") or {}
+                    if plan.get("symbol") == symbol:
+                        best = max(best, _num((plan.get("score_groups") or {}).get("best_entry_score")))
+            return best
 
     def _eligible_new_candidates(self, active_symbols: set[str]) -> list:
         plans = Scanner(self.config).scan(mode="execution_select", notify=False)[:20]
@@ -87,13 +140,17 @@ class LimitRebalancer:
             self.journal.append("limit_rebalance", result)
             return result
 
-        scored_orders = [{"order": o, "score": self._order_score(o)} for o in open_orders]
+        scored_orders = []
+        for o in open_orders:
+            base_score = self._order_score(o)
+            adjusted_score = self._pending_adjusted_score(o, base_score)
+            scored_orders.append({"order": o, "score": adjusted_score, "base_score": base_score})
         scored_orders.sort(key=lambda x: x["score"])
         weakest = scored_orders[0]
         active_symbols = self._active_symbols(open_orders)
         candidates = self._eligible_new_candidates(active_symbols)
         if not candidates:
-            result = {"decision": "NO_BETTER_ENTRY", "weakest": {"symbol": weakest["order"].get("symbol"), "score": weakest["score"]}}
+            result = {"decision": "NO_BETTER_ENTRY", "weakest": {"symbol": weakest["order"].get("symbol"), "score": weakest["score"], "base_score": weakest.get("base_score"), "distance_to_fill_pct": weakest["order"].get("distance_to_fill_pct")}}
             self.journal.append("limit_rebalance", result)
             if notify:
                 self.notifier.send(f"[trading] Hourly rebalance: giữ nguyên 5 lệnh. Yếu nhất: {weakest['order'].get('symbol')} score={weakest['score']}. Chưa có entry mới tốt hơn.")
@@ -106,7 +163,7 @@ class LimitRebalancer:
         if new_score < weakest["score"] + min_improvement:
             result = {
                 "decision": "KEEP_CURRENT",
-                "weakest": {"symbol": weakest["order"].get("symbol"), "score": weakest["score"]},
+                "weakest": {"symbol": weakest["order"].get("symbol"), "score": weakest["score"], "base_score": weakest.get("base_score"), "distance_to_fill_pct": weakest["order"].get("distance_to_fill_pct")},
                 "best_new": {"symbol": best_new.symbol, "score": new_score, "quality": new_quality},
             }
             self.journal.append("limit_rebalance", result)
@@ -116,7 +173,7 @@ class LimitRebalancer:
 
         result = {
             "decision": "DRY_REPLACE" if dry_run else "REPLACE_LIMIT",
-            "cancel": {"symbol": weakest["order"].get("symbol"), "orderId": weakest["order"].get("orderId"), "score": weakest["score"]},
+            "cancel": {"symbol": weakest["order"].get("symbol"), "orderId": weakest["order"].get("orderId"), "score": weakest["score"], "base_score": weakest.get("base_score"), "distance_to_fill_pct": weakest["order"].get("distance_to_fill_pct")},
             "new_plan": asdict(best_new),
         }
         if dry_run:
