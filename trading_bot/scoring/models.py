@@ -19,6 +19,5 @@ class EntryPlan:
     rr_to_tp2: float
     risk_pct_equity: float
     blockers: list[str] = field(default_factory=list)
-    action: str = "WAIT"
     reason: str = ""
     entry_candidates: list[dict[str, float | str]] = field(default_factory=list)

@@ -895,90 +895,23 @@ rank symbol side score limit fill_prob RR risk_pct TA_conf action
 2    SOL    SHORT 84   ...   65%       1.9 0.20%    76      watch
 ```
 
-## 29. Stable-First Trading Universe
+## 29. Trading Universe
 
-User preference: prioritize stable markets. Avoid highly explosive/pump-prone symbols at the beginning.
+Current policy: static `primary_symbols`, `secondary_symbols`, and `avoid_symbols` config has been removed. Scanner uses the BingX contract universe directly and keeps contracts ending in `-USDT`, capped by `TRADING_BOT_SCAN_UNIVERSE_LIMIT`.
 
-Only scan and score `primary_symbols` and `secondary_symbols` for now. Do not touch `avoid_initial` unless the user explicitly changes the policy.
+Reason:
 
-Primary symbols:
+- Avoid hardcoded crypto-heavy defaults.
+- Prepare group-based equity allocation by market bucket.
+- Let available demo contracts define scan universe, then apply risk policy in scoring/execution.
 
-```text
-BTC-USDT
-ETH-USDT
-XAUT-USDT
-BNB-USDT
-LTC-USDT
-```
-
-Secondary symbols:
+Next policy target:
 
 ```text
-SOL-USDT
-XRP-USDT
-BCH-USDT
-LINK-USDT
-TRX-USDT
-ADA-USDT
-DOT-USDT
-AVAX-USDT
-NEAR-USDT
-ATOM-USDT
-UNI-USDT
-OP-USDT
-ARB-USDT
-AAVE-USDT
-DOGE-USDT
-NCCOXAG2USD-USDT
+contract universe -> symbol classification -> group caps -> candidate ranking -> execution
 ```
 
-Silver note:
-
-```text
-BingX silver contract symbol: NCCOXAG2USD-USDT
-Display name: SILVER(XAG)-USDT
-```
-
-BingX contract check on 2026-05-16:
-
-```text
-VST/demo: NCCOXAG2USD-USDT exists but apiStateOpen=false and apiStateClose=false.
-Live:     NCCOXAG2USD-USDT exists and apiStateOpen=true and apiStateClose=true.
-```
-
-Rule:
-
-```text
-Do not place demo/VST orders for NCCOXAG2USD-USDT while apiStateOpen=false.
-Allow it only as read-only market observation in demo until BingX VST opens it.
-For live mode, still require normal scoring, liquidity, spread, risk, and explicit live-trading approval.
-```
-
-Avoid initially:
-
-```text
-PEPE-USDT
-WIF-USDT
-BONK-USDT
-FLOKI-USDT
-1000SHIB-USDT
-TIA-USDT
-SEI-USDT
-SUI-USDT
-INJ-USDT
-APT-USDT
-```
-
-Universe scoring policy:
-
-```text
-1. Score primary symbols first.
-2. Score secondary symbols next.
-3. Exclude avoid_initial from scanner.
-4. Prefer primary symbols when scores are close.
-5. Secondary symbols need either a higher score or clearly better limit entry to beat primary symbols.
-6. Metals (XAUT, XAG/SILVER) are treated as defensive/stability candidates, not high-beta crypto candidates.
-```
+Groups should own equity/margin caps before symbol selection, so crypto cannot consume all active slots when many coin contracts score well.
 
 ## 30. Capital Management, SL, TP, And Break-Even Rules
 
@@ -4902,10 +4835,10 @@ Example:
 
 ```text
 Equity: 228,963 VST
-Margin allocation: 10%
-Margin used: 22,896 VST
+Margin allocation: 1%
+Margin used: 2,289 VST
 Leverage: 5x
-Position notional: 114,481 VST
+Position notional: 11,448 VST
 ```
 
 ### 54.2 Risk-First Sizing Formula
@@ -4966,21 +4899,21 @@ For equity `228,963.2954 VST`:
 daily target = 572.41 VST
 ```
 
-When joining up to 5 pairs/metal positions at the same time:
+When joining up to 100 small-margin pending entries at the same time:
 
 ```text
-total_active_margin_cap = 50% equity
-reserve_margin_floor = 50% equity
-max_active_positions = 5
-base_margin_allocation_per_position = 10% equity
+total_active_margin_cap = 100% equity for VST/demo learning
+reserve_margin_floor = 0% equity in VST/demo override mode
+max_active_positions = 100 theoretical margin slots
+base_margin_allocation_per_position = 1% equity
 ```
 
 So at the captured equity:
 
 ```text
-max margin per position ~= 22,896 VST
-max active margin all positions ~= 114,481 VST
-reserve kept aside ~= 114,481 VST
+max margin per position ~= 2,289 VST
+max active margin all positions ~= 228,963 VST
+reserve kept aside ~= 0 VST in VST/demo override mode
 ```
 
 ### 54.4 Risk Per Trade By Daily State
@@ -4989,17 +4922,17 @@ Before daily target is reached, use safe mode:
 
 ```text
 risk_per_trade = 0.12%-0.15% equity
-max_total_open_risk with 5 positions = 0.60%-0.75% equity
+max_total_open_risk must still be capped by group and correlation, not by margin slots alone
 ```
 
 After the 0.25% daily target is secured, risk may increase only for clean setups:
 
 ```text
 risk_per_trade = 0.18%-0.25% equity
-max_total_open_risk with 5 positions = 0.90%-1.25% equity
+max_total_open_risk must still be capped by group and correlation, not by margin slots alone
 ```
 
-Do not use full 10% margin just because margin is available. Margin allocation is a cap. Risk-first sizing decides actual notional.
+Do not use full 1% margin just because margin is available. Margin allocation is a cap. Risk-first sizing decides actual notional.
 
 ### 54.5 ETH Example From 2026-05-17
 

@@ -78,11 +78,11 @@ entry = 2169.6105
 SL = 2160.9971
 stop_distance_pct = 0.397%
 position_notional ~= 143,607 VST before margin cap
-target_margin_per_entry = 10% equity = 22,804 VST
-raw_leverage ~= 6.30x
+target_margin_per_entry = 1% equity = 2,280 VST
+raw_leverage ~= 63.0x
 max_leverage = 5x
 final leverage = 5x
-final margin cap may reduce notional to about 114,024 VST
+final margin cap reduces notional to about 11,402 VST
 ```
 
 ## Entry Near Swing And Higher Leverage
@@ -116,14 +116,14 @@ Before allowing leverage to rise, all must pass:
 ```text
 best_entry_score >= 90
 anchor_distance_pct <= 0.20
-fill_probability_pct >= 55
+zone_entry_score strong enough for selected support/resistance zone
 no blockers
 SL outside swing + buffer
 stop_distance_pct >= 0.20%
 stop_distance_pct <= 3.20%
 spread not wide
 depth enough
-active margin < 50% equity cap
+active margin within user-approved VST demo override cap, currently up to 100% equity
 ```
 
 If any safety gate fails, reduce leverage, reduce quantity, or skip.
@@ -134,8 +134,8 @@ Config defaults:
 
 ```text
 TRADING_BOT_BASE_RISK_PCT = 0.0025
-TRADING_BOT_TARGET_MARGIN_PER_ENTRY_PCT = 0.10
-TRADING_BOT_MAX_ACTIVE_MARGIN_PCT = 0.50
+TRADING_BOT_TARGET_MARGIN_PER_ENTRY_PCT = 0.01
+TRADING_BOT_MAX_ACTIVE_MARGIN_PCT = 1.00
 TRADING_BOT_MAX_LEVERAGE = 5
 ```
 

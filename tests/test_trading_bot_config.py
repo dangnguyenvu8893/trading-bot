@@ -1,10 +1,12 @@
 from trading_bot.config import BotConfig
 
 
-def test_symbols_exclude_avoid():
+def test_static_symbol_lists_removed():
     cfg = BotConfig()
-    assert "BTC-USDT" in cfg.symbols
-    assert "PEPE-USDT" not in cfg.symbols
+    assert not hasattr(cfg, "primary_symbols")
+    assert not hasattr(cfg, "secondary_symbols")
+    assert not hasattr(cfg, "avoid_symbols")
+    assert not hasattr(cfg, "symbols")
 
 
 def test_demo_base_url_forces_vst():

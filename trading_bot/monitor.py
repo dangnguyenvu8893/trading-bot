@@ -9,7 +9,6 @@ from trading_bot.bingx.market import BingXMarket
 from trading_bot.config import BotConfig
 from trading_bot.journal.store import Journal, utc_now
 from trading_bot.notify.openclaw import Notifier
-from trading_bot.scoring.engine import _klines_to_rows, atr_pct, depth_notional, ema, spread_pct
 
 
 def _num(value, default: float = 0.0) -> float:
@@ -32,7 +31,7 @@ class OrderMonitor:
 
     def _load_state(self) -> dict:
         if not self.state_path.exists():
-            return {"positions": {}, "orders": {}, "health": {}}
+            return {"positions": {}, "orders": {}}
         return json.loads(self.state_path.read_text(encoding="utf-8"))
 
     def _save_state(self, state: dict) -> None:
@@ -60,21 +59,31 @@ class OrderMonitor:
             return f"[trading] Đã khớp lệnh {symbol} {event.get('side')}\nQty: {event.get('qty')}\nEntry: {event.get('entry')}"
         if kind == "POSITION_REDUCED":
             reason = event.get("reason") or "chưa rõ"
-            return f"[trading] Vị thế {symbol} {event.get('side')} đã giảm\nLý do: {reason}\nQty cũ: {event.get('old_qty')}\nQty còn: {event.get('new_qty')}"
+            lines = [
+                f"[trading] Vị thế {symbol} {event.get('side')} đã giảm",
+                f"Lý do: **{reason}**",
+            ]
+            if event.get("unrealizedProfit") is not None:
+                lines.append(f"PnL: {event.get('unrealizedProfit')}")
+            return "\n".join(lines)
         if kind == "POSITION_CLOSED":
             reason = event.get("reason") or "chưa rõ"
-            return f"[trading] Vị thế {symbol} đã đóng\nLý do: {reason}\nSide: {event.get('side')}\nQty trước đó: {event.get('qty')}"
+            lines = [
+                f"[trading] Vị thế {symbol} đã đóng",
+                f"Kết quả: **{reason}**",
+                f"Side: {event.get('side')}",
+            ]
+            if event.get("unrealizedProfit") is not None:
+                lines.append(f"PnL lúc đóng: {event.get('unrealizedProfit')}")
+            if event.get("entry") is not None:
+                lines.append(f"Entry: {event.get('entry')}")
+            if event.get("markPrice") is not None:
+                lines.append(f"Giá cuối thấy: {event.get('markPrice')}")
+            return "\n".join(lines)
         if kind == "ORDER_STATUS_CHANGE":
             return f"[trading] Lệnh {symbol} đổi trạng thái\nType: {event.get('order_type')}\n{event.get('old_status')} -> {event.get('new_status')}\nOrderId: {event.get('orderId')}"
-        if kind == "HEALTH_BAND_CHANGE":
-            health = event.get("health", {})
-            flags = health.get("flags") or []
-            flag_text = ", ".join(flags[:3]) if flags else "không có"
-            return f"[trading] Sức khỏe lệnh {symbol} đổi mức\n{event.get('old_band')} -> {event.get('new_band')}\nĐiểm: {health.get('score')}\nPnL: {health.get('unrealizedProfit')}\nCờ rủi ro: {flag_text}"
-        if kind == "HEALTH_ERROR":
-            return f"[trading] Lỗi kiểm tra sức khỏe {symbol}\n{event.get('error')}"
         if kind == "MULTI_TP_REPLACED":
-            return f"[trading] Đã đổi TP nhiều nấc {symbol} {event.get('side')}\nTP1: {event.get('tp1')} | TP2: {event.get('tp2')} | TP3: {event.get('tp3')}\nTP2/TP3 đã kéo xa hơn để tăng lợi nhuận."
+            return f"[trading] Đã đổi TP nhiều nấc {symbol} {event.get('side')}\nTP1: {event.get('tp1')} | TP2: {event.get('tp2')} | TP3: {event.get('tp3')}\nTP1 gần hơn để khóa lời sớm và giảm rủi ro quay về SL."
         if kind == "SL_MOVED_TO_BREAK_EVEN":
             return f"[trading] Đã dời SL về hòa vốn {symbol} {event.get('side')}\nQty: {event.get('quantity')}\nSL mới: {event.get('entry')}"
         if kind == "MOVE_SL_BE_ERROR":
@@ -108,9 +117,9 @@ class OrderMonitor:
             pnl = _num(old_position.get("unrealizedProfit"))
         if pnl is not None:
             if pnl > 0:
-                return "TAKE_PROFIT_OR_PROFIT_CLOSE"
+                return "TAKE_PROFIT"
             if pnl < 0:
-                return "STOP_LOSS_OR_LOSS_CLOSE"
+                return "STOP_LOSS"
         return "UNKNOWN"
 
     def _move_sl_to_break_even(self, position: dict, orders: list[dict]) -> dict | None:
@@ -159,6 +168,24 @@ class OrderMonitor:
         precision = self._quantity_precision(symbol)
         return f"{qty:.{precision}f}" if precision else str(int(qty))
 
+
+    def _latest_plan(self, symbol: str, side: str) -> dict:
+        path = self.config.journal_dir / "execution_events.jsonl"
+        if not path.exists():
+            return {}
+        latest = {}
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if symbol not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except Exception:
+                continue
+            plan = event.get("plan") or {}
+            if str(plan.get("symbol", "")).upper() == symbol.upper() and str(plan.get("side", "")).upper() == side.upper():
+                latest = plan
+        return latest
+
     def _replace_single_tp_with_ladder(self, position: dict, orders: list[dict]) -> dict | None:
         symbol = str(position.get("symbol"))
         side = str(position.get("positionSide", "")).upper()
@@ -171,26 +198,18 @@ class OrderMonitor:
         sls = [order for order in related if order.get("type") == "STOP_MARKET"]
         if len(tps) != 1 or not sls:
             return None
-        current_tp = _num(tps[0].get("stopPrice"))
         sl_price = _num(sls[0].get("stopPrice"))
-        risk = abs(sl_price - entry)
-        if risk <= 0:
+        plan = self._latest_plan(symbol, side)
+        new_tps = [_num(x) for x in (plan.get("take_profits") or []) if _num(x) > 0]
+        if len(new_tps) < 3:
             return None
         close_side = "SELL" if side == "LONG" else "BUY"
-        if side == "LONG":
-            new_tps = [entry + risk, entry + 3 * risk, entry + 5 * risk]
-            if current_tp > new_tps[-1] * 0.999:
-                return None
-        else:
-            new_tps = [entry - risk, entry - 3 * risk, entry - 5 * risk]
-            if current_tp < new_tps[-1] * 1.001:
-                return None
 
         cancelled = []
         for order in tps:
             response = self.client.signed("DELETE", "/openApi/swap/v2/trade/order", {"symbol": symbol, "orderId": order.get("orderId")})
             cancelled.append({"orderId": order.get("orderId"), "stopPrice": order.get("stopPrice"), "response": response})
-        split_qtys = [qty * 0.5, qty * 0.3]
+        split_qtys = [qty * 0.6, qty * 0.25]
         split_qtys.append(qty - sum(split_qtys))
         created = []
         for index, (tp_price, tp_qty) in enumerate(zip(new_tps, split_qtys), 1):
@@ -221,57 +240,6 @@ class OrderMonitor:
             "tp1": created[0]["stopPrice"],
             "tp2": created[1]["stopPrice"],
             "tp3": created[2]["stopPrice"],
-        }
-
-    def _health(self, position: dict, orders: list[dict]) -> dict:
-        symbol = str(position.get("symbol"))
-        side = str(position.get("positionSide", "")).upper()
-        entry = _num(position.get("avgPrice"))
-        mark = _num(position.get("markPrice"))
-        ticker = self.market.ticker(symbol)
-        depth = self.market.depth(symbol, limit=20)
-        rows_15m = _klines_to_rows(self.market.klines(symbol, interval="15m", limit=120))
-        rows_5m = _klines_to_rows(self.market.klines(symbol, interval="5m", limit=120))
-        closes_15m = [row["close"] for row in rows_15m]
-        closes_5m = [row["close"] for row in rows_5m]
-        fast_15m = ema(closes_15m[-30:], 10)
-        slow_15m = ema(closes_15m[-60:], 30)
-        fast_5m = ema(closes_5m[-30:], 10)
-        slow_5m = ema(closes_5m[-60:], 30)
-        is_long = side == "LONG"
-        trend_15m_ok = fast_15m >= slow_15m if is_long else fast_15m <= slow_15m
-        trend_5m_ok = fast_5m >= slow_5m if is_long else fast_5m <= slow_5m
-        favorable = mark >= entry if is_long else mark <= entry
-        price_fit = 100 if favorable else max(20, 70 - abs(mark - entry) / entry * 100 * 80) if entry else 0
-        trend_alignment = (50 if trend_15m_ok else 15) + (50 if trend_5m_ok else 15)
-        spread = spread_pct(ticker, mark)
-        spread_score = max(0, min(100, 100 - spread * 900))
-        depth_value = depth_notional(depth, side)
-        depth_score = 100 if depth_value > 500_000 else 70 if depth_value > 100_000 else 40 if depth_value > 25_000 else 10
-        orderbook_support = 0.6 * depth_score + 0.4 * spread_score
-        atr = atr_pct(rows_15m, 14)
-        volatility = max(0, min(100, 100 - abs(atr - 0.8) * 45))
-        related = [order for order in orders if order.get("symbol") == symbol and str(order.get("positionSide", "")).upper() == side]
-        has_sl = any(order.get("type") == "STOP_MARKET" for order in related)
-        has_tp = any(order.get("type") == "TAKE_PROFIT_MARKET" for order in related)
-        protection = 100 if has_sl and has_tp else 40 if has_sl else 0
-        health = 0.22 * price_fit + 0.23 * trend_alignment + 0.15 * orderbook_support + 0.12 * volatility + 0.18 * protection + 0.10 * 80
-        flags = []
-        if not trend_15m_ok:
-            flags.append("15m_trend_against_position")
-        if not trend_5m_ok:
-            flags.append("5m_trend_against_position")
-        if not has_sl:
-            flags.append("missing_sl")
-        if not has_tp:
-            flags.append("missing_tp")
-        return {
-            "score": round(health, 2),
-            "band": self._band(health),
-            "flags": flags,
-            "mark": mark,
-            "entry": entry,
-            "unrealizedProfit": _num(position.get("unrealizedProfit")),
         }
 
     def run(self, notify: bool = False) -> dict:
@@ -309,7 +277,7 @@ class OrderMonitor:
                     events.append({"type": "MULTI_TP_REPLACE_ERROR", "symbol": position.get("symbol"), "error": str(exc)})
             elif qty < _num(old.get("qty")):
                 reason = self._infer_exit_reason(position, old, state, current_orders, str(position.get("symbol")), str(position.get("positionSide")))
-                events.append({"type": "POSITION_REDUCED", "symbol": position.get("symbol"), "side": position.get("positionSide"), "old_qty": old.get("qty"), "new_qty": qty, "reason": reason})
+                events.append({"type": "POSITION_REDUCED", "symbol": position.get("symbol"), "side": position.get("positionSide"), "old_qty": old.get("qty"), "new_qty": qty, "reason": reason, "unrealizedProfit": position.get("unrealizedProfit")})
                 if "TAKE_PROFIT" in reason:
                     try:
                         moved = self._move_sl_to_break_even(position, orders)
@@ -319,13 +287,13 @@ class OrderMonitor:
                         events.append({"type": "MOVE_SL_BE_ERROR", "symbol": position.get("symbol"), "error": str(exc)})
 
             try:
-                health = self._health(position, orders)
-                old_band = state.get("health", {}).get(key, {}).get("band")
-                if old_band and old_band != health["band"]:
-                    events.append({"type": "HEALTH_BAND_CHANGE", "symbol": position.get("symbol"), "side": position.get("positionSide"), "old_band": old_band, "new_band": health["band"], "health": health})
-                state.setdefault("health", {})[key] = health
+                replaced = self._replace_single_tp_with_ladder(position, orders)
+                if replaced:
+                    events.append({"type": "MULTI_TP_REPLACED", **replaced})
+                    orders = self.account.open_orders()
             except Exception as exc:
-                events.append({"type": "HEALTH_ERROR", "symbol": position.get("symbol"), "error": str(exc)})
+                events.append({"type": "MULTI_TP_REPLACE_ERROR", "symbol": position.get("symbol"), "error": str(exc)})
+
 
         for key, old in state.get("positions", {}).items():
             if key not in current_positions:
@@ -348,6 +316,6 @@ class OrderMonitor:
 
         for event in events:
             self.journal.append("monitor_events", event)
-            if notify and event["type"] in {"POSITION_OPEN", "POSITION_REDUCED", "POSITION_CLOSED", "ORDER_STATUS_CHANGE", "HEALTH_BAND_CHANGE", "HEALTH_ERROR", "SL_MOVED_TO_BREAK_EVEN", "MOVE_SL_BE_ERROR"}:
+            if notify and event["type"] in {"POSITION_OPEN", "POSITION_REDUCED", "POSITION_CLOSED", "ORDER_STATUS_CHANGE", "SL_MOVED_TO_BREAK_EVEN", "MOVE_SL_BE_ERROR"}:
                 self.notifier.send(self._message_vi(event))
         return {"events": events, "positions": len(positions), "open_orders": len(orders)}

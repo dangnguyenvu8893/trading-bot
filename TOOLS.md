@@ -71,7 +71,27 @@ Trading project skills live inside this workspace under `skills/`. Do not store 
 
 Current skills:
 
-- `skills/position_health_monitor/SKILL.md` - monitor filled BingX positions, compute health score, detect TP/SL events, move SL to break-even, and notify OpenClaw.
+- `skills/position_health_monitor/SKILL.md` - monitor filled BingX positions, detect TP/SL lifecycle events, move SL to break-even, manage TP ladder, and notify OpenClaw. Position health scoring is disabled.
 - `skills/trade_pair_scoring/SKILL.md` - score trade pairs, rank candidates, find swing-based limit entries, set structure SL, and compute risk/leverage inputs.
 
 - `skills/leverage_risk_sizing/SKILL.md` — leverage from swing SL risk, margin allocation, position notional, and BingX set-leverage order flow.
+
+## Trading Launchd Scheduler
+
+When OpenClaw asks about scheduler/cron status, report this clearly:
+
+- Cron is no longer the active scheduler for trading bot. The managed crontab block was removed; `crontab -l` should be empty.
+- Active scheduler is macOS `launchd` user LaunchAgents in `~/Library/LaunchAgents/`:
+  - `com.vudn.trading.monitor5`: runs every 300 seconds, calls `~/.local/bin/trading_cron_runner.sh monitor5`, writes `logs/monitor_5m.launchd.log` and `logs/monitor_5m.launchd.err.log`.
+  - `com.vudn.trading.rebalance1h`: runs every 3600 seconds, calls `~/.local/bin/trading_cron_runner.sh rebalance1h`, writes `logs/rebalance_limits_1h.launchd.log` and `logs/rebalance_limits_1h.launchd.err.log`.
+  - `com.vudn.trading.daily`: runs at 00:10, calls `~/.local/bin/trading_cron_runner.sh daily`, writes `logs/daily_review.launchd.log` and `logs/daily_review.launchd.err.log`.
+  - `com.vudn.trading.cron-health`: runs every 600 seconds, calls `~/.local/bin/trading_cron_health.sh`, writes `logs/cron_health.launchd.log` and `logs/cron_health.launchd.err.log`.
+- Runner has lock, one retry after 20 seconds, fixed PATH, and status markers in `~/.local/state/trading-cron/*.last_success` / `*.last_failure`.
+- Health check command: `~/.local/bin/trading_cron_health.sh`.
+- Status commands:
+  - `launchctl print gui/$(id -u)/com.vudn.trading.monitor5`
+  - `launchctl print gui/$(id -u)/com.vudn.trading.rebalance1h`
+  - `launchctl print gui/$(id -u)/com.vudn.trading.daily`
+  - `launchctl print gui/$(id -u)/com.vudn.trading.cron-health`
+- Known caveat: stale errors in `*.launchd.err.log` from before Full Disk Access/wrapper migration can remain. Judge current health by latest run exit code and `~/.local/state/trading-cron` markers.
+- Do not manually kickstart `rebalance1h` casually because it runs with real execution enabled and can cancel/place live VST/demo limit orders.

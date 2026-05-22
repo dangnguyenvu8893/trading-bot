@@ -32,10 +32,10 @@ class TradingAgentsReviewer:
         llm = client.get_llm()
         prompt = (
             "You are reviewing a crypto perpetual futures setup for BingX. "
-            "Return strict JSON only with keys: action, confidence, thesis_score, recommended_limit, recommended_stop, "
+            "Return strict JSON only with keys: action, confidence, thesis_score, zone_strength, selected_zone, recommended_limit, recommended_stop, "
             "recommended_tp, max_risk_multiplier, risk_flags, invalidation, reasoning. "
             "Action must be one of APPROVE, WAIT, ADJUST, REJECT. "
-            "Be conservative about hidden risk but do not reject clean setups without reason.\n\n"
+            "Score relative quality and choose whether this candidate is tradable. Do not reject solely because HTF zone or rejection confirmation is missing. Recommend SL/TP and risk flags when useful.\n\n"
             + json.dumps(
                 {
                     "symbol": plan.symbol,
@@ -65,3 +65,70 @@ class TradingAgentsReviewer:
         if start == -1 or end == -1:
             raise ValueError(f"Reviewer returned non-JSON: {text[:500]}")
         return json.loads(text[start : end + 1])
+
+    def debate(self, plan: EntryPlan) -> dict[str, Any]:
+        provider = self.ta_config["llm_provider"]
+        client = create_llm_client(provider=provider, model=self.ta_config["deep_think_llm"], base_url=self.ta_config.get("backend_url"))
+        llm = client.get_llm()
+        prompt = (
+            "You are a compact TradingAgents debate panel scoring a crypto perpetual futures entry. "
+            "Simulate four roles internally: Bull Researcher, Bear Researcher, Risk Manager, Portfolio Manager. "
+            "Return strict JSON only with keys: action, debate_score, entry_quality, risk_quality, zone_strength, selected_zone, "
+            "recommended_limit, recommended_stop, recommended_tp, max_risk_multiplier, blockers, reasoning. "
+            "Action must be APPROVE, WAIT, ADJUST, or REJECT. Prefer entries aligned with the selected support/resistance zone, strong structure, clean invalidation, and good risk/reward. "
+            "Do not reject solely because HTF zone or rejection confirmation is missing. Only reject if TradingAgents debate decides this candidate is worse than keeping capital free. "
+            "Multi TP must be realistic; keep or adjust supplied TP ladder.\n\n"
+            + json.dumps(
+                {
+                    "symbol": plan.symbol,
+                    "side": plan.side,
+                    "mode": plan.mode,
+                    "current_price": plan.current_price,
+                    "entry": plan.entry,
+                    "stop_loss": plan.stop_loss,
+                    "take_profits": plan.take_profits,
+                    "tp_split": plan.tp_split,
+                    "final_entry_score": plan.final_entry_score,
+                    "score_groups": plan.score_groups,
+                    "fill_probability_pct": plan.fill_probability_pct,
+                    "rr_to_tp2": plan.rr_to_tp2,
+                    "blockers": plan.blockers,
+                    "reason": plan.reason,
+                    "entry_candidates": plan.entry_candidates,
+                },
+                ensure_ascii=False,
+            )
+        )
+        message = llm.invoke(prompt)
+        content = getattr(message, "content", message)
+        if isinstance(content, list):
+            content = "\n".join(str(x) for x in content)
+        text = str(content).strip()
+        start = text.find("{")
+        end = text.rfind("}")
+        if start == -1 or end == -1:
+            raise ValueError(f"Debate returned non-JSON: {text[:500]}")
+        return json.loads(text[start : end + 1])
+
+    def daily_lessons(self, payload: dict[str, Any]) -> dict[str, Any]:
+        provider = self.ta_config["llm_provider"]
+        client = create_llm_client(provider=provider, model=self.ta_config["deep_think_llm"], base_url=self.ta_config.get("backend_url"))
+        llm = client.get_llm()
+        prompt = (
+            "You are TradingAgents doing a daily journal review for a crypto perpetual bot. "
+            "Extract lessons that should improve future TradingAgents debate prompts and ranking. "
+            "Return strict JSON only with keys: summary, keep_rules, avoid_patterns, prompt_additions, symbols_to_watch, risk_notes. "
+            "Do not invent PnL. Use only supplied journal data.\n\n"
+            + json.dumps(payload, ensure_ascii=False)
+        )
+        message = llm.invoke(prompt)
+        content = getattr(message, "content", message)
+        if isinstance(content, list):
+            content = "\n".join(str(x) for x in content)
+        text = str(content).strip()
+        start = text.find("{")
+        end = text.rfind("}")
+        if start == -1 or end == -1:
+            raise ValueError(f"Daily lessons returned non-JSON: {text[:500]}")
+        return json.loads(text[start : end + 1])
+

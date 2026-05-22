@@ -101,6 +101,115 @@ Our framework decomposes complex trading tasks into specialized roles. This ensu
 
 ## Installation and CLI
 
+### Deploy this fork for another account
+
+For a new machine or another BingX/LLM account, push only code and templates to GitHub. Do not commit `.env`, `data/`, `logs/`, or runtime state. On the new machine:
+
+```bash
+git clone <your-github-repo-url> trading
+cd trading
+cp .env.example .env  # fill new account keys
+uv sync
+uv run pytest
+uv run python -m trading_bot.cli scan --mode light --limit 5
+```
+
+See [docs/deploy-new-account.md](docs/deploy-new-account.md) for Docker, cron, and live/demo account guardrails.
+
+### Trading bot quickstart
+
+Copy the env template and fill credentials for the machine/account running the bot:
+
+```bash
+cp .env.example .env
+```
+
+Minimum env for candidate scan:
+
+```bash
+OPENAI_API_KEY=...
+TRADINGAGENTS_LLM_PROVIDER=openai
+BINGX_DEMO_API_KEY=...
+BINGX_DEMO_SECRET_KEY=...
+TRADING_ENV=demo
+TRADING_BOT_STATE_DIR=data/execution/vst/demo
+```
+
+Use another LLM provider by changing `TRADINGAGENTS_LLM_PROVIDER` and setting that provider's key, for example `DEEPSEEK_API_KEY`, `GOOGLE_API_KEY`, or `ANTHROPIC_API_KEY`. Keep real trading disabled unless you explicitly intend to run real orders:
+
+```bash
+BINGX_ENABLE_LIVE_TRADING=false
+TRADING_BOT_ENABLE_VST_EXECUTION=false
+```
+
+Scan candidates without placing orders:
+
+```bash
+uv sync
+uv run python -m trading_bot.cli scan --mode light --limit 20
+```
+
+Run the two-stage scan: light scanner first, then TradingAgents debate on top candidates:
+
+```bash
+uv run python -m trading_bot.cli find-best --universe 100 --light-limit 10
+```
+
+Dry-run entry planner:
+
+```bash
+uv run python -m trading_bot.cli auto-entry --dry-run --max-entries 2
+```
+
+Demo/VST order placement requires explicit guard:
+
+```bash
+TRADING_ENV=demo TRADING_BOT_ENABLE_VST_EXECUTION=true uv run python -m trading_bot.cli auto-entry --no-dry-run --max-entries 2
+```
+
+Cron automation uses `scripts/cron/trader_cron.sh`. It can run from any clone path; set `TRADING_PROJECT_ROOT` when installing from cron:
+
+```cron
+*/5 * * * * TRADING_PROJECT_ROOT=/path/to/trading /path/to/trading/scripts/cron/trader_cron.sh monitor >> /path/to/trading/logs/cron.log 2>&1
+0 */4 * * * TRADING_PROJECT_ROOT=/path/to/trading /path/to/trading/scripts/cron/trader_cron.sh scan4h >> /path/to/trading/logs/cron.log 2>&1
+15 * * * * TRADING_PROJECT_ROOT=/path/to/trading /path/to/trading/scripts/cron/check_cron_health.sh >> /path/to/trading/logs/cron-health.log 2>&1
+```
+
+macOS launchd example for 5-minute monitoring. Save as `~/Library/LaunchAgents/com.trading.monitor.plist`, replace `/path/to/trading`, then load it:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.trading.monitor</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/trading/scripts/cron/trader_cron.sh</string>
+    <string>monitor</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>TRADING_PROJECT_ROOT</key>
+    <string>/path/to/trading</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>StandardOutPath</key>
+  <string>/path/to/trading/logs/launchd-monitor.log</string>
+  <key>StandardErrorPath</key>
+  <string>/path/to/trading/logs/launchd-monitor.err.log</string>
+</dict>
+</plist>
+```
+
+```bash
+launchctl load ~/Library/LaunchAgents/com.trading.monitor.plist
+launchctl start com.trading.monitor
+launchctl unload ~/Library/LaunchAgents/com.trading.monitor.plist
+```
+
 ### Installation
 
 Clone TradingAgents:

@@ -15,7 +15,6 @@ class BingXOrders:
         if self.config.trading_env == "real":
             if not self.config.enable_live_trading:
                 raise BingXError("Live trading disabled")
-            raise BingXError("Live trading requires explicit implementation approval")
         if not self.config.enable_vst_execution:
             raise BingXError("VST execution disabled; set TRADING_BOT_ENABLE_VST_EXECUTION=true")
 

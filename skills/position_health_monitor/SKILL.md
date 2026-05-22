@@ -1,6 +1,6 @@
 # Position Health Monitor Skill
 
-Purpose: monitor filled BingX positions so the bot can detect thesis invalidation before stop loss, protect profit after TP, and notify the user on every meaningful order-state change.
+Purpose: monitor filled BingX positions so the bot can detect fills/reductions/closes, protect profit after TP, manage TP ladders, and notify the user on every meaningful order-state change. Position health scoring is disabled.
 
 Scope: this skill belongs to `/Users/vudn/Documents/work/trading`. Keep all strategy notes, journals, and implementation in this workspace.
 
@@ -11,143 +11,13 @@ Run every 5 minutes via `monitor5`. Do not wait for any scanner.
 ```text
 1. Query BingX positions.
 2. Query open orders.
-3. Pull market data for each filled symbol: ticker, depth, 5m klines, 15m klines.
-4. Verify protection: SL exists and TP exists for every position.
-5. Compute position_health_score.
-6. Detect TP1/TP events and position quantity changes.
-7. Move SL to break-even after first profit milestone.
-8. If health weakens, optionally ask TradingAgents for risk review.
-9. Decide HOLD / WATCH / REDUCE / EXIT.
-10. Journal all decisions and notify OpenClaw for meaningful changes.
+3. Detect new fills, reductions, closes, and order status changes.
+4. Replace one full-position TP with configured multi-TP ladder when needed.
+5. Move SL to break-even after first profit milestone.
+6. Journal lifecycle decisions and notify OpenClaw for meaningful changes.
 ```
 
-## Health Score
-
-Use rule score first. TradingAgents may advise, but execution layer owns decisions.
-
-```text
-position_health_score =
-  0.22 * price_fit
-+ 0.23 * trend_alignment
-+ 0.15 * orderbook_support
-+ 0.12 * volatility_fit
-+ 0.18 * protection_score
-+ 0.10 * time_decay
-```
-
-Component guidance:
-
-```text
-price_fit:
-  100 when mark is favorable vs entry.
-  Penalize when price moves against position before SL.
-
-trend_alignment:
-  50 points for 15m EMA10/EMA30 aligned with position.
-  50 points for 5m EMA10/EMA30 aligned with position.
-
-orderbook_support:
-  Combine spread_score and depth_score.
-
-volatility_fit:
-  Prefer controlled ATR, avoid too quiet or too volatile.
-
-protection_score:
-  100 if both SL and TP exist.
-  40 if only SL exists.
-  0 if SL missing.
-
-time_decay:
-  Start around 80; reduce if position stays stale without progress.
-```
-
-## Decision Bands
-
-```text
-health >= 75:
-  HOLD
-
-60 <= health < 75:
-  WATCH
-  No DCA/add.
-  Monitor closely.
-
-45 <= health < 60:
-  REDUCE
-  Close 30%-50% or tighten SL, depending on TradingAgents review and PnL.
-
-health < 45:
-  EXIT
-  Close full position unless TradingAgents gives very high-confidence hold and no hard blocker exists.
-```
-
-Hard blockers override health:
-
-```text
-missing SL -> place SL immediately or close position
-missing TP -> place TP or notify warning
-unreconciled order state -> stop new entries and reconcile
-spread spike / liquidity vanish -> reduce or exit
-violent reversal against thesis -> reduce or exit
-```
-
-## TradingAgents Review
-
-Call TradingAgents when health enters WATCH/REDUCE/EXIT, or when market state changes sharply.
-
-TradingAgents input should include:
-
-```json
-{
-  "symbol": "ETH-USDT",
-  "side": "SHORT",
-  "entry": 2179.69,
-  "current_price": 2181.2,
-  "stop_loss": 2184.3,
-  "take_profit": 2160.13,
-  "unrealized_pnl": -68.7,
-  "position_age_minutes": 18,
-  "original_thesis": "SHORT bias from EMA10/EMA30; market entry override near threshold.",
-  "original_score": 81.07,
-  "market_data": {
-    "trend_5m": "aligned|against",
-    "trend_15m": "aligned|against",
-    "atr_15m_pct": 0.22,
-    "spread_pct": 0.001,
-    "orderbook_depth": 716440.39
-  },
-  "protection": {
-    "sl_exists": true,
-    "tp_exists": true,
-    "sl_price": 2184.3,
-    "tp_price": 2160.13
-  }
-}
-```
-
-Expected strict JSON output:
-
-```json
-{
-  "action": "HOLD|WATCH|REDUCE|EXIT",
-  "health_score": 0,
-  "confidence": 0,
-  "thesis_valid": true,
-  "what_changed": [],
-  "risk_flags": [],
-  "recommended_reduce_pct": 0,
-  "recommended_new_sl": null,
-  "reasoning": ""
-}
-```
-
-Combine scores:
-
-```text
-final_position_health = 0.70 * rule_health_score + 0.30 * tradingagents_health_score
-```
-
-Do not wait for TradingAgents when protection is missing or order state is unsafe.
+Position health scoring and TradingAgents health review are disabled. Monitor does not decide HOLD / WATCH / REDUCE / EXIT from market health.
 
 ## Break-Even After TP
 
@@ -266,15 +136,15 @@ Current cron policy:
 
 ```cron
 */5 * * * * trader_cron.sh monitor5
-12 * * * * trader_cron.sh rebalance1h
+7 */4 * * * trader_cron.sh scan4h
 10 0 * * * trader_cron.sh daily
 ```
 
-`monitor5` owns filled-position safety: fill detection, single TP to multi TP, TP1 to break-even SL, health changes, and notifications.
+`monitor5` owns filled-position lifecycle safety: fill detection, single TP to multi TP, TP1 to break-even SL, and notifications. It no longer computes position health.
 
-`rebalance1h` owns candidate scanning and pending-limit replacement. It scans candidates itself, compares against current pending limits, cancels at most one weakest pending order, and places one better limit only if the improvement threshold passes.
+`scan4h` owns full candidate scanning and group-diversified auto-entry. Do not run 1h/2h scan or rebalance jobs. Hourly aliases are disabled in `trader_cron.sh` to prevent accidental churn.
 
-No 5m light scan, no 15m scan, no standalone deep1h cron. Journal should not store raw scan noise; keep trade lifecycle events and meaningful rebalance actions.
+No 5m light scan, no 15m scan, no 1h/2h scan. Journal should not store raw scan noise; keep trade lifecycle events and meaningful 4h scan actions.
 
 Future improvement: replace or supplement 5m REST polling with BingX user/order WebSocket.
 
@@ -324,7 +194,6 @@ equity_now >= trigger_equity
 adventure_budget > 0
 all positions have SL/TP
 no unreconciled orders
-no position health < 60
 candidate score >= 85
 entry_score >= 92
 ```
@@ -357,16 +226,26 @@ rebuild safely to 0.30%-0.35% before re-enabling adventure
 
 ## Multi TP After Fill
 
-When a pending limit fills and BingX creates one attached full-position TP, monitor must replace that single TP with a 50/30/20 ladder.
+When a pending limit fills and BingX creates one attached full-position TP, monitor must replace that single TP with a 60/25/15 ladder.
 
 Default higher-profit ladder:
 
 ```text
-TP1 = 1R, qty 50%
-TP2 = 3R, qty 30%
-TP3 = 5R, qty 20%
+TP1 = 1R, qty 60%
+TP2 = 2R, qty 25%
+TP3 = 4R, qty 15%
 ```
 
 Keep existing SL. After TP1 or any partial take-profit, move remaining SL to entry/break-even.
 
 Do this immediately on `POSITION_OPEN`; do not wait for manual user correction.
+
+## Current Cron Policy
+
+```cron
+*/5 * * * * trader_cron.sh monitor5
+7 */4 * * * trader_cron.sh scan4h
+10 0 * * * trader_cron.sh daily
+```
+
+1h/2h scan and rebalance jobs are disabled; use 4h full scan only.
